@@ -31,12 +31,8 @@ bool Ps4DaemonSystem::init() {
     sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AUDIOOUT);
     sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AUDIOIN);
 
-    const int32_t daemonRc = sceSystemServiceRegisterDaemon();
-    if (daemonRc < 0) {
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "sceSystemServiceRegisterDaemon returned 0x%08X (ok in GoldHEN payload)", static_cast<unsigned>(daemonRc));
-        PSC_LOG_INFO("DMN-SYS", buf);
-    }
+    sceSystemServiceRegisterDaemon();
+    PSC_LOG_INFO("DMN-SYS", "sceSystemServiceRegisterDaemon invoked");
 
     const int32_t usRc = sceUserServiceInitialize(nullptr);
     if (usRc < 0) {
