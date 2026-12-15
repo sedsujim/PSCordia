@@ -1,0 +1,12 @@
+build-ps4/
+build-ps4-dave/
+build/
+dist/
+config.json
+*.log
+*.pkg
+*.elf
+*.self
+*.oelf
+.DS_Store
+Thumbs.db

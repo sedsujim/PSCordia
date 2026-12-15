@@ -1,0 +1,71 @@
+#pragma once
+
+#include "pscordia/discord/models.hpp"
+
+#include <cstdint>
+#include <nlohmann/json.hpp>
+#include <string>
+#include <vector>
+
+namespace pscordia {
+
+constexpr const char* kIpcLoopbackHost = "127.0.0.1";
+constexpr uint16_t kDefaultIpcPort = 41907;
+
+struct DaemonStateSnapshot {
+    bool configLoaded = false;
+    std::string configError;
+    ConnectionStatus gatewayStatus = ConnectionStatus::Disconnected;
+    VoiceStatus voiceStatus = VoiceStatus::Disconnected;
+    bool daveEnabled = false;
+    bool daveActive = false;
+    bool micMuted = false;
+    float micRms = 0.0f;
+
+    UserSelf selfUser;
+    std::string activeGuildId;
+    std::string activeChannelId;
+    std::string voiceGuildId;
+    std::string voiceChannelId;
+    std::string voiceChannelName;
+
+    std::vector<Guild> guilds;
+    std::vector<Channel> channels;
+    std::vector<Message> messages;
+    std::vector<VoiceSpeaker> speakers;
+    std::vector<std::string> recentLogs;
+};
+
+namespace ipc {
+
+nlohmann::json makeCmdGetState();
+nlohmann::json makeCmdSelectGuild(const std::string& guildId);
+nlohmann::json makeCmdSelectChannel(const std::string& guildId, const std::string& channelId);
+nlohmann::json makeCmdSendMessage(const std::string& channelId, const std::string& content);
+nlohmann::json makeCmdJoinVoice(const std::string& guildId, const std::string& channelId);
+nlohmann::json makeCmdLeaveVoice();
+nlohmann::json makeCmdSetMute(bool muted);
+nlohmann::json makeCmdReloadConfig();
+nlohmann::json makeCmdGetLogs();
+
+nlohmann::json makeEventStateSnapshot(const DaemonStateSnapshot& s);
+nlohmann::json makeEventGatewayStatus(ConnectionStatus status, const UserSelf* selfUser = nullptr);
+nlohmann::json makeEventGuilds(const std::vector<Guild>& guilds);
+nlohmann::json makeEventChannels(const std::string& guildId, const std::vector<Channel>& channels);
+nlohmann::json makeEventMessages(const std::string& channelId, const std::vector<Message>& messages);
+nlohmann::json makeEventMessageCreate(const Message& msg);
+nlohmann::json makeEventVoiceStatus(VoiceStatus status,
+                                    const std::string& guildId,
+                                    const std::string& channelId,
+                                    const std::string& channelName,
+                                    bool micMuted,
+                                    bool daveActive);
+nlohmann::json makeEventVoiceSpeakers(const std::vector<VoiceSpeaker>& speakers, float micRms);
+nlohmann::json makeEventLogs(const std::vector<std::string>& lines);
+nlohmann::json makeEventError(const std::string& message);
+
+DaemonStateSnapshot parseStateSnapshot(const nlohmann::json& j);
+
+}  // namespace ipc
+
+}  // namespace pscordia

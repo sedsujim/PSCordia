@@ -1,0 +1,265 @@
+#include "pscordia/ipc/ipc_server.hpp"
+#include "pscordia/core/logger.hpp"
+
+#include <arpa/inet.h>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace pscordia {
+
+IpcServer::~IpcServer() {
+    stop();
+}
+
+bool IpcServer::start(uint16_t port, CommandHandler onCommand) {
+    if (running_.load()) {
+        return true;
+    }
+
+    port_ = port;
+    onCommand_ = std::move(onCommand);
+
+    listenFd_ = socket(AF_INET, SOCK_STREAM, 0);
+    if (listenFd_ < 0) {
+        PSC_LOG_ERROR("IPC", "socket() failed for IpcServer");
+        return false;
+    }
+
+    int yes = 1;
+    setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+#ifdef SO_NOSIGPIPE
+    setsockopt(listenFd_, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
+
+    const int flags = fcntl(listenFd_, F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(listenFd_, F_SETFL, flags | O_NONBLOCK);
+    }
+
+    sockaddr_in addr {};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port_);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    if (bind(listenFd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+        PSC_LOG_ERROR("IPC", std::string("bind(127.0.0.1:") + std::to_string(port_) + ") failed: " + std::strerror(errno));
+        close(listenFd_);
+        listenFd_ = -1;
+        return false;
+    }
+
+    if (listen(listenFd_, 4) < 0) {
+        PSC_LOG_ERROR("IPC", "listen() failed for IpcServer");
+        close(listenFd_);
+        listenFd_ = -1;
+        return false;
+    }
+
+    running_.store(true);
+    thread_ = std::thread(&IpcServer::acceptAndPollLoop, this);
+    PSC_LOG_INFO("IPC", "IpcServer listening on 127.0.0.1:" + std::to_string(port_));
+    return true;
+}
+
+void IpcServer::stop() {
+    if (!running_.exchange(false)) {
+        return;
+    }
+
+    if (thread_.joinable()) {
+        thread_.join();
+    }
+
+    if (listenFd_ >= 0) {
+        close(listenFd_);
+        listenFd_ = -1;
+    }
+
+    std::lock_guard<std::mutex> lock(clientsMutex_);
+    for (auto& c : clients_) {
+        if (c.fd >= 0) {
+            close(c.fd);
+        }
+    }
+    clients_.clear();
+}
+
+size_t IpcServer::clientCount() const {
+    std::lock_guard<std::mutex> lock(clientsMutex_);
+    return clients_.size();
+}
+
+bool IpcServer::sendLine(int fd, const std::string& line) {
+    size_t sent = 0;
+    while (sent < line.size()) {
+#ifdef MSG_NOSIGNAL
+        const ssize_t n = send(fd, line.data() + sent, line.size() - sent, MSG_NOSIGNAL);
+#else
+        const ssize_t n = send(fd, line.data() + sent, line.size() - sent, 0);
+#endif
+        if (n > 0) {
+            sent += static_cast<size_t>(n);
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+void IpcServer::broadcast(const nlohmann::json& eventObj) {
+    const std::string line = eventObj.dump() + "\n";
+    std::lock_guard<std::mutex> lock(clientsMutex_);
+    for (size_t i = 0; i < clients_.size();) {
+        if (!sendLine(clients_[i].fd, line)) {
+            dropClientLocked(i);
+        } else {
+            ++i;
+        }
+    }
+}
+
+void IpcServer::sendTo(int clientFd, const nlohmann::json& eventObj) {
+    const std::string line = eventObj.dump() + "\n";
+    std::lock_guard<std::mutex> lock(clientsMutex_);
+    for (size_t i = 0; i < clients_.size(); ++i) {
+        if (clients_[i].fd == clientFd) {
+            if (!sendLine(clientFd, line)) {
+                dropClientLocked(i);
+            }
+            break;
+        }
+    }
+}
+
+void IpcServer::dropClientLocked(size_t idx) {
+    if (idx < clients_.size()) {
+        if (clients_[idx].fd >= 0) {
+            close(clients_[idx].fd);
+        }
+        clients_.erase(clients_.begin() + static_cast<std::ptrdiff_t>(idx));
+        PSC_LOG_INFO("IPC", "UI client disconnected (daemon stays active)");
+    }
+}
+
+void IpcServer::acceptAndPollLoop() {
+    while (running_.load(std::memory_order_relaxed)) {
+        fd_set readSet;
+        FD_ZERO(&readSet);
+        FD_SET(listenFd_, &readSet);
+        int maxFd = listenFd_;
+
+        {
+            std::lock_guard<std::mutex> lock(clientsMutex_);
+            for (const auto& c : clients_) {
+                if (c.fd >= 0) {
+                    FD_SET(c.fd, &readSet);
+                    if (c.fd > maxFd) {
+                        maxFd = c.fd;
+                    }
+                }
+            }
+        }
+
+        timeval tv { 0, 50000 };  // 50 ms
+        const int ready = select(maxFd + 1, &readSet, nullptr, nullptr, &tv);
+        if (ready <= 0) {
+            continue;
+        }
+
+        if (FD_ISSET(listenFd_, &readSet)) {
+            sockaddr_in cliAddr {};
+            socklen_t cliLen = sizeof(cliAddr);
+            const int cliFd = accept(listenFd_, reinterpret_cast<sockaddr*>(&cliAddr), &cliLen);
+            if (cliFd >= 0) {
+                int yes = 1;
+                setsockopt(cliFd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
+#ifdef SO_NOSIGPIPE
+                setsockopt(cliFd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#endif
+                const int fl = fcntl(cliFd, F_GETFL, 0);
+                if (fl >= 0) {
+                    fcntl(cliFd, F_SETFL, fl | O_NONBLOCK);
+                }
+
+                {
+                    std::lock_guard<std::mutex> lock(clientsMutex_);
+                    clients_.push_back(ClientConn{cliFd, ""});
+                }
+                PSC_LOG_INFO("IPC", "UI client connected");
+
+                if (onCommand_) {
+                    onCommand_(cliFd, nlohmann::json{{"cmd", "get_state"}});
+                }
+            }
+        }
+
+        std::vector<std::pair<int, nlohmann::json>> pendingCmds;
+        {
+            std::lock_guard<std::mutex> lock(clientsMutex_);
+            char buf[4096];
+            for (size_t i = 0; i < clients_.size();) {
+                const int fd = clients_[i].fd;
+                if (!FD_ISSET(fd, &readSet)) {
+                    ++i;
+                    continue;
+                }
+
+                bool alive = true;
+                while (true) {
+                    const ssize_t n = recv(fd, buf, sizeof(buf), 0);
+                    if (n > 0) {
+                        clients_[i].rxBuffer.append(buf, static_cast<size_t>(n));
+                    } else if (n == 0) {
+                        alive = false;
+                        break;
+                    } else {
+                        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                            break;
+                        }
+                        if (errno == EINTR) {
+                            continue;
+                        }
+                        alive = false;
+                        break;
+                    }
+                }
+
+                size_t nlPos = std::string::npos;
+                while ((nlPos = clients_[i].rxBuffer.find('\n')) != std::string::npos) {
+                    std::string line = clients_[i].rxBuffer.substr(0, nlPos);
+                    clients_[i].rxBuffer.erase(0, nlPos + 1);
+                    if (line.empty()) {
+                        continue;
+                    }
+                    try {
+                        auto j = nlohmann::json::parse(line);
+                        pendingCmds.emplace_back(fd, std::move(j));
+                    } catch (...) {
+                    }
+                }
+
+                if (!alive) {
+                    dropClientLocked(i);
+                } else {
+                    ++i;
+                }
+            }
+        }
+
+        if (onCommand_) {
+            for (const auto& item : pendingCmds) {
+                onCommand_(item.first, item.second);
+            }
+        }
+    }
+}
+
+}  // namespace pscordia

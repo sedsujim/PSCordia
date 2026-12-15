@@ -1,0 +1,18 @@
+{
+  "token": "PUT_YOUR_DISCORD_TOKEN_HERE",
+  "account_type": "user",
+  "client_build_number": 350000,
+  "locale": "es-ES",
+  "gateway_url": "wss://gateway.discord.gg/?v=10&encoding=json",
+  "rest_base_url": "https://discord.com/api/v10",
+  "ipc_port": 41907,
+  "verify_tls": true,
+  "log_to_file": true,
+  "audio": {
+    "output_port": "voice",
+    "input_gain": 1.0,
+    "output_volume": 1.0,
+    "vad_threshold": 0.015,
+    "start_muted": false
+  }
+}

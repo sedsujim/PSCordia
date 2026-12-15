@@ -1,0 +1,485 @@
+#include "pscordia/discord/tls_websocket.hpp"
+#include "pscordia/core/logger.hpp"
+#include "pscordia/discord/auth_profile.hpp"
+
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/error.h>
+#include <mbedtls/net_sockets.h>
+#include <mbedtls/sha1.h>
+#include <mbedtls/ssl.h>
+#include <mbedtls/version.h>
+#include <mbedtls/x509_crt.h>
+
+#include <cctype>
+#include <cstring>
+#include <sys/stat.h>
+
+namespace pscordia {
+
+struct TlsWebSocket::Impl {
+    mbedtls_net_context net;
+    mbedtls_ssl_context ssl;
+    mbedtls_ssl_config conf;
+    mbedtls_x509_crt cacert;
+    mbedtls_ctr_drbg_context ctrDrbg;
+    mbedtls_entropy_context entropy;
+    bool initialized = false;
+
+    void initStructs() {
+        mbedtls_net_init(&net);
+        mbedtls_ssl_init(&ssl);
+        mbedtls_ssl_config_init(&conf);
+        mbedtls_x509_crt_init(&cacert);
+        mbedtls_ctr_drbg_init(&ctrDrbg);
+        mbedtls_entropy_init(&entropy);
+        initialized = true;
+    }
+
+    void freeStructs() {
+        if (!initialized) {
+            return;
+        }
+        mbedtls_net_free(&net);
+        mbedtls_ssl_free(&ssl);
+        mbedtls_ssl_config_free(&conf);
+        mbedtls_x509_crt_free(&cacert);
+        mbedtls_ctr_drbg_free(&ctrDrbg);
+        mbedtls_entropy_free(&entropy);
+        initialized = false;
+    }
+};
+
+namespace {
+
+bool fileExists(const std::string& path) {
+    struct stat st {};
+    return !path.empty() && stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+std::string toLowerAscii(std::string s) {
+    for (char& c : s) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+
+std::string computeWsAccept(const std::string& keyB64) {
+    static constexpr const char* kGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    const std::string concat = keyB64 + kGuid;
+    unsigned char hash[20] {};
+#if MBEDTLS_VERSION_MAJOR >= 3
+    mbedtls_sha1(reinterpret_cast<const unsigned char*>(concat.data()), concat.size(), hash);
+#else
+    mbedtls_sha1_ret(reinterpret_cast<const unsigned char*>(concat.data()), concat.size(), hash);
+#endif
+    return AuthProfile::base64Encode(std::string(reinterpret_cast<const char*>(hash), sizeof(hash)));
+}
+
+}  // namespace
+
+TlsWebSocket::~TlsWebSocket() {
+    close(1000);
+    if (impl_) {
+        impl_->freeStructs();
+        delete impl_;
+        impl_ = nullptr;
+    }
+}
+
+bool TlsWebSocket::parseWssUrl(const std::string& url,
+                               std::string& host,
+                               std::string& port,
+                               std::string& pathAndQuery) {
+    std::string rest = url;
+    if (rest.rfind("wss://", 0) == 0) {
+        rest = rest.substr(6);
+    } else if (rest.rfind("https://", 0) == 0) {
+        rest = rest.substr(8);
+    } else {
+        return false;
+    }
+
+    const size_t slashPos = rest.find('/');
+    std::string authority = (slashPos == std::string::npos) ? rest : rest.substr(0, slashPos);
+    pathAndQuery = (slashPos == std::string::npos) ? "/" : rest.substr(slashPos);
+
+    const size_t colonPos = authority.rfind(':');
+    if (colonPos != std::string::npos) {
+        host = authority.substr(0, colonPos);
+        port = authority.substr(colonPos + 1);
+    } else {
+        host = authority;
+        port = "443";
+    }
+    return !host.empty() && !port.empty();
+}
+
+bool TlsWebSocket::connect(const std::string& wssUrl,
+                           const std::string& caBundlePath,
+                           bool verifyTls,
+                           const std::string& userAgent,
+                           std::string& outError) {
+    close(1000);
+    if (!impl_) {
+        impl_ = new Impl();
+    } else {
+        impl_->freeStructs();
+    }
+    impl_->initStructs();
+
+    std::string host;
+    std::string port;
+    std::string path;
+    if (!parseWssUrl(wssUrl, host, port, path)) {
+        outError = "URL WebSocket invalida: " + wssUrl;
+        return false;
+    }
+
+    const char* pers = "pscordia_ws";
+    int rc = mbedtls_ctr_drbg_seed(
+        &impl_->ctrDrbg,
+        mbedtls_entropy_func,
+        &impl_->entropy,
+        reinterpret_cast<const unsigned char*>(pers),
+        std::strlen(pers));
+    if (rc != 0) {
+        outError = "mbedtls_ctr_drbg_seed failed";
+        return false;
+    }
+
+    rc = mbedtls_net_connect(&impl_->net, host.c_str(), port.c_str(), MBEDTLS_NET_PROTO_TCP);
+    if (rc != 0) {
+        char buf[96];
+        mbedtls_strerror(rc, buf, sizeof(buf));
+        outError = "TCP connect (" + host + ":" + port + ") failed: " + buf;
+        return false;
+    }
+
+    rc = mbedtls_ssl_config_defaults(
+        &impl_->conf,
+        MBEDTLS_SSL_IS_CLIENT,
+        MBEDTLS_SSL_TRANSPORT_STREAM,
+        MBEDTLS_SSL_PRESET_DEFAULT);
+    if (rc != 0) {
+        outError = "mbedtls_ssl_config_defaults failed";
+        return false;
+    }
+
+    if (verifyTls && fileExists(caBundlePath)) {
+        rc = mbedtls_x509_crt_parse_file(&impl_->cacert, caBundlePath.c_str());
+        if (rc >= 0) {
+            mbedtls_ssl_conf_authmode(&impl_->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+            mbedtls_ssl_conf_ca_chain(&impl_->conf, &impl_->cacert, nullptr);
+        } else {
+            PSC_LOG_WARN("WS", "CA parse failed, falling back to unverified TLS");
+            mbedtls_ssl_conf_authmode(&impl_->conf, MBEDTLS_SSL_VERIFY_NONE);
+        }
+    } else {
+        mbedtls_ssl_conf_authmode(&impl_->conf, MBEDTLS_SSL_VERIFY_NONE);
+    }
+
+    mbedtls_ssl_conf_rng(&impl_->conf, mbedtls_ctr_drbg_random, &impl_->ctrDrbg);
+    mbedtls_ssl_conf_read_timeout(&impl_->conf, 5000);
+
+    rc = mbedtls_ssl_setup(&impl_->ssl, &impl_->conf);
+    if (rc != 0) {
+        outError = "mbedtls_ssl_setup failed";
+        return false;
+    }
+
+    rc = mbedtls_ssl_set_hostname(&impl_->ssl, host.c_str());
+    if (rc != 0) {
+        outError = "mbedtls_ssl_set_hostname failed";
+        return false;
+    }
+
+    mbedtls_ssl_set_bio(&impl_->ssl, &impl_->net, mbedtls_net_send, mbedtls_net_recv, mbedtls_net_recv_timeout);
+
+    while ((rc = mbedtls_ssl_handshake(&impl_->ssl)) != 0) {
+        if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
+            char buf[96];
+            mbedtls_strerror(rc, buf, sizeof(buf));
+            outError = std::string("TLS handshake failed: ") + buf;
+            return false;
+        }
+    }
+
+    unsigned char rawKey[16] {};
+    mbedtls_ctr_drbg_random(&impl_->ctrDrbg, rawKey, sizeof(rawKey));
+    const std::string wsKey = AuthProfile::base64Encode(
+        std::string(reinterpret_cast<const char*>(rawKey), sizeof(rawKey)));
+
+    std::string req =
+        "GET " + path + " HTTP/1.1\r\n"
+        "Host: " + host + "\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        "Sec-WebSocket-Key: " + wsKey + "\r\n"
+        "Sec-WebSocket-Version: 13\r\n"
+        "User-Agent: " + userAgent + "\r\n\r\n";
+
+    if (!sendAll(reinterpret_cast<const uint8_t*>(req.data()), req.size())) {
+        outError = "Error enviando HTTP Upgrade WebSocket";
+        return false;
+    }
+
+    std::string respHeader;
+    respHeader.reserve(1024);
+    char ch = 0;
+    while (respHeader.size() < 8192) {
+        const int n = mbedtls_ssl_read(&impl_->ssl, reinterpret_cast<unsigned char*>(&ch), 1);
+        if (n <= 0) {
+            if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) {
+                continue;
+            }
+            outError = "Timeout leyendo HTTP 101 de WebSocket";
+            return false;
+        }
+        respHeader.push_back(ch);
+        if (respHeader.size() >= 4 &&
+            respHeader.compare(respHeader.size() - 4, 4, "\r\n\r\n") == 0) {
+            break;
+        }
+    }
+
+    if (respHeader.find("101") == std::string::npos) {
+        outError = "WebSocket rechazo Upgrade: " + respHeader.substr(0, respHeader.find("\r\n"));
+        return false;
+    }
+
+    const std::string expectedAccept = computeWsAccept(wsKey);
+    if (toLowerAscii(respHeader).find(toLowerAscii(expectedAccept)) == std::string::npos) {
+        outError = "Sec-WebSocket-Accept invalido";
+        return false;
+    }
+
+    connected_ = true;
+    return true;
+}
+
+void TlsWebSocket::close(uint16_t code) {
+    if (connected_ && impl_ && impl_->initialized) {
+        uint8_t payload[2] = {
+            static_cast<uint8_t>((code >> 8) & 0xFF),
+            static_cast<uint8_t>(code & 0xFF)
+        };
+        sendRawFrame(WsOpcode::Close, payload, sizeof(payload));
+        mbedtls_ssl_close_notify(&impl_->ssl);
+    }
+    connected_ = false;
+    if (impl_ && impl_->initialized) {
+        impl_->freeStructs();
+    }
+}
+
+bool TlsWebSocket::sendAll(const uint8_t* data, size_t len) {
+    if (!impl_ || !impl_->initialized) {
+        return false;
+    }
+    size_t sent = 0;
+    while (sent < len) {
+        const int n = mbedtls_ssl_write(&impl_->ssl, data + sent, len - sent);
+        if (n > 0) {
+            sent += static_cast<size_t>(n);
+        } else if (n != MBEDTLS_ERR_SSL_WANT_READ && n != MBEDTLS_ERR_SSL_WANT_WRITE) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool TlsWebSocket::sendRawFrame(WsOpcode opcode, const uint8_t* data, size_t len) {
+    if (!impl_ || !impl_->initialized) {
+        return false;
+    }
+    std::vector<uint8_t> frame;
+    frame.reserve(14 + len);
+
+    frame.push_back(static_cast<uint8_t>(0x80u | static_cast<uint8_t>(opcode)));
+
+    if (len <= 125) {
+        frame.push_back(static_cast<uint8_t>(0x80u | len));
+    } else if (len <= 65535) {
+        frame.push_back(static_cast<uint8_t>(0x80u | 126u));
+        frame.push_back(static_cast<uint8_t>((len >> 8) & 0xFF));
+        frame.push_back(static_cast<uint8_t>(len & 0xFF));
+    } else {
+        frame.push_back(static_cast<uint8_t>(0x80u | 127u));
+        const uint64_t len64 = static_cast<uint64_t>(len);
+        for (int shift = 56; shift >= 0; shift -= 8) {
+            frame.push_back(static_cast<uint8_t>((len64 >> shift) & 0xFF));
+        }
+    }
+
+    uint8_t mask[4] {};
+    mbedtls_ctr_drbg_random(&impl_->ctrDrbg, mask, sizeof(mask));
+    frame.insert(frame.end(), mask, mask + 4);
+
+    const size_t payloadOffset = frame.size();
+    frame.resize(payloadOffset + len);
+    for (size_t i = 0; i < len; ++i) {
+        frame[payloadOffset + i] = data[i] ^ mask[i & 3];
+    }
+
+    if (!sendAll(frame.data(), frame.size())) {
+        connected_ = false;
+        return false;
+    }
+    return true;
+}
+
+bool TlsWebSocket::sendText(const std::string& text) {
+    if (!connected_) {
+        return false;
+    }
+    return sendRawFrame(WsOpcode::Text, reinterpret_cast<const uint8_t*>(text.data()), text.size());
+}
+
+bool TlsWebSocket::sendBinary(const uint8_t* data, size_t len) {
+    if (!connected_) {
+        return false;
+    }
+    return sendRawFrame(WsOpcode::Binary, data, len);
+}
+
+int TlsWebSocket::recvExact(uint8_t* dst, size_t len, int firstByteTimeoutMs) {
+    if (!impl_ || !impl_->initialized) {
+        return -1;
+    }
+    mbedtls_ssl_conf_read_timeout(&impl_->conf, static_cast<uint32_t>(firstByteTimeoutMs));
+
+    size_t got = 0;
+    while (got < len) {
+        const int n = mbedtls_ssl_read(&impl_->ssl, dst + got, len - got);
+        if (n > 0) {
+            got += static_cast<size_t>(n);
+            mbedtls_ssl_conf_read_timeout(&impl_->conf, 5000);
+            continue;
+        }
+        if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_TIMEOUT) {
+            if (got == 0) {
+                return 0;
+            }
+            continue;
+        }
+        return -1;
+    }
+    return 1;
+}
+
+int TlsWebSocket::pollFrame(WsFrame& outFrame, int timeoutMs) {
+    if (!connected_) {
+        return -1;
+    }
+
+    WsOpcode assembledOpcode = WsOpcode::Text;
+    std::vector<uint8_t> assembled;
+    bool firstFragment = true;
+
+    while (true) {
+        uint8_t hdr[2] {};
+        const int rc = recvExact(hdr, 2, firstFragment ? timeoutMs : 5000);
+        if (rc == 0) {
+            return firstFragment ? 0 : -1;
+        }
+        if (rc < 0) {
+            connected_ = false;
+            return -1;
+        }
+
+        const bool fin = (hdr[0] & 0x80u) != 0;
+        const WsOpcode op = static_cast<WsOpcode>(hdr[0] & 0x0Fu);
+        const bool masked = (hdr[1] & 0x80u) != 0;
+        uint64_t len = (hdr[1] & 0x7Fu);
+
+        if (len == 126) {
+            uint8_t ext[2] {};
+            if (recvExact(ext, 2, 5000) <= 0) {
+                connected_ = false;
+                return -1;
+            }
+            len = (static_cast<uint64_t>(ext[0]) << 8) | ext[1];
+        } else if (len == 127) {
+            uint8_t ext[8] {};
+            if (recvExact(ext, 8, 5000) <= 0) {
+                connected_ = false;
+                return -1;
+            }
+            len = 0;
+            for (int i = 0; i < 8; ++i) {
+                len = (len << 8) | ext[i];
+            }
+        }
+
+        if (len > 16u * 1024u * 1024u) {
+            connected_ = false;
+            return -1;
+        }
+
+        uint8_t maskKey[4] {};
+        if (masked && recvExact(maskKey, 4, 5000) <= 0) {
+            connected_ = false;
+            return -1;
+        }
+
+        std::vector<uint8_t> chunk(static_cast<size_t>(len));
+        if (len > 0 && recvExact(chunk.data(), chunk.size(), 5000) <= 0) {
+            connected_ = false;
+            return -1;
+        }
+
+        if (masked) {
+            for (size_t i = 0; i < chunk.size(); ++i) {
+                chunk[i] ^= maskKey[i & 3];
+            }
+        }
+
+        if (op == WsOpcode::Ping) {
+            sendRawFrame(WsOpcode::Pong, chunk.data(), chunk.size());
+            if (firstFragment) {
+                return 0;
+            }
+            continue;
+        }
+        if (op == WsOpcode::Pong) {
+            if (firstFragment) {
+                return 0;
+            }
+            continue;
+        }
+        if (op == WsOpcode::Close) {
+            outFrame.opcode = WsOpcode::Close;
+            outFrame.payload = std::move(chunk);
+            outFrame.closeCode = 0;
+            outFrame.closeReason.clear();
+            if (outFrame.payload.size() >= 2) {
+                outFrame.closeCode = static_cast<uint16_t>(
+                    (static_cast<uint16_t>(outFrame.payload[0]) << 8) | outFrame.payload[1]);
+                if (outFrame.payload.size() > 2) {
+                    outFrame.closeReason.assign(
+                        reinterpret_cast<const char*>(outFrame.payload.data() + 2),
+                        outFrame.payload.size() - 2);
+                }
+            }
+            connected_ = false;
+            return -1;
+        }
+
+        if (op != WsOpcode::Continuation) {
+            assembledOpcode = op;
+        }
+        assembled.insert(assembled.end(), chunk.begin(), chunk.end());
+        firstFragment = false;
+
+        if (fin) {
+            outFrame.opcode = assembledOpcode;
+            outFrame.payload = std::move(assembled);
+            outFrame.closeCode = 0;
+            outFrame.closeReason.clear();
+            return 1;
+        }
+    }
+}
+
+}  // namespace pscordia

@@ -1,0 +1,232 @@
+#include "pscordia/core/config.hpp"
+#include "pscordia/core/logger.hpp"
+#include "pscordia/ipc/ipc_client.hpp"
+#include "pscordia/ipc/ipc_protocol.hpp"
+#include "pscordia/platform/ps4_ime.hpp"
+#include "pscordia/platform/ps4_pad.hpp"
+#include "pscordia/platform/ps4_system.hpp"
+#include "pscordia/ui/app_ui.hpp"
+
+#include <SDL.h>
+#include <algorithm>
+
+int main(int /*argc*/, char* /*argv*/[]) {
+    using namespace pscordia;
+
+    Ps4System sys;
+    sys.init();
+
+    AppConfig localCfg;
+    std::string loadedPath;
+    std::string cfgErr;
+    loadConfigWithFallback(localCfg, loadedPath, cfgErr);
+    Logger::instance().setFilePath(kDefaultUiLogPath, localCfg.logToFile);
+
+    Ps4Pad pad;
+    pad.init(sys.userId());
+
+    Ps4Ime ime;
+    AppUi ui;
+    if (!ui.init(kDefaultFontPath, kDefaultLogoBmpPath)) {
+        return 1;
+    }
+    sys.hideSplash();
+
+    IpcClient ipcClient;
+    ipcClient.setPort(localCfg.ipcPort);
+
+    UiViewState view;
+    bool running = true;
+    bool wasConnected = false;
+
+    while (running) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT) {
+                running = false;
+            }
+        }
+
+        const uint64_t nowMs = SDL_GetTicks64();
+        ipcClient.update(nowMs);
+        view.daemonConnected = ipcClient.isConnected();
+
+        if (view.daemonConnected && !wasConnected) {
+            ipcClient.sendCommand(ipc::makeCmdGetState());
+        }
+        wasConnected = view.daemonConnected;
+
+        nlohmann::json ipcEv;
+        while (ipcClient.popEvent(ipcEv)) {
+            const std::string evName = ipcEv.value("event", "");
+            if (evName == "state_snapshot") {
+                view.snapshot = ipc::parseStateSnapshot(ipcEv);
+                view.bannerError.clear();
+            } else if (evName == "gateway_status") {
+                view.snapshot.gatewayStatus = static_cast<ConnectionStatus>(ipcEv.value("status", 0));
+                if (ipcEv.contains("self_user") && ipcEv["self_user"].is_object()) {
+                    view.snapshot.selfUser = userSelfFromJson(ipcEv["self_user"]);
+                }
+            } else if (evName == "guilds") {
+                view.snapshot.guilds.clear();
+                if (ipcEv.contains("guilds") && ipcEv["guilds"].is_array()) {
+                    for (const auto& item : ipcEv["guilds"]) {
+                        view.snapshot.guilds.push_back(guildFromJson(item));
+                    }
+                }
+            } else if (evName == "channels") {
+                view.snapshot.activeGuildId = ipcEv.value("guild_id", view.snapshot.activeGuildId);
+                view.snapshot.channels.clear();
+                if (ipcEv.contains("channels") && ipcEv["channels"].is_array()) {
+                    for (const auto& item : ipcEv["channels"]) {
+                        view.snapshot.channels.push_back(channelFromJson(item));
+                    }
+                }
+                view.selectedChannelIdx = 0;
+            } else if (evName == "messages") {
+                view.snapshot.activeChannelId = ipcEv.value("channel_id", view.snapshot.activeChannelId);
+                view.snapshot.messages.clear();
+                if (ipcEv.contains("messages") && ipcEv["messages"].is_array()) {
+                    for (const auto& item : ipcEv["messages"]) {
+                        view.snapshot.messages.push_back(messageFromJson(item));
+                    }
+                }
+                view.messageScrollOffset = 0;
+            } else if (evName == "message_create") {
+                if (ipcEv.contains("message") && ipcEv["message"].is_object()) {
+                    Message m = messageFromJson(ipcEv["message"]);
+                    if (m.channelId == view.snapshot.activeChannelId) {
+                        view.snapshot.messages.push_back(std::move(m));
+                    }
+                }
+            } else if (evName == "voice_status") {
+                view.snapshot.voiceStatus = static_cast<VoiceStatus>(ipcEv.value("status", 0));
+                view.snapshot.voiceGuildId = ipcEv.value("guild_id", "");
+                view.snapshot.voiceChannelId = ipcEv.value("channel_id", "");
+                view.snapshot.voiceChannelName = ipcEv.value("channel_name", "");
+                view.snapshot.micMuted = ipcEv.value("mic_muted", false);
+                view.snapshot.daveActive = ipcEv.value("dave_active", false);
+            } else if (evName == "voice_speaking") {
+                view.snapshot.micRms = ipcEv.value("mic_rms", 0.0f);
+                view.snapshot.speakers.clear();
+                if (ipcEv.contains("speakers") && ipcEv["speakers"].is_array()) {
+                    for (const auto& item : ipcEv["speakers"]) {
+                        view.snapshot.speakers.push_back(voiceSpeakerFromJson(item));
+                    }
+                }
+            } else if (evName == "logs") {
+                view.snapshot.recentLogs.clear();
+                if (ipcEv.contains("logs") && ipcEv["logs"].is_array()) {
+                    for (const auto& l : ipcEv["logs"]) {
+                        if (l.is_string()) view.snapshot.recentLogs.push_back(l.get<std::string>());
+                    }
+                }
+            } else if (evName == "error") {
+                view.bannerError = ipcEv.value("message", "Error del daemon");
+            }
+        }
+
+        // Procesar teclado virtual PS4 si está abierto
+        if (ime.isRunning()) {
+            std::string composed;
+            const ImeState imeSt = ime.poll(composed);
+            if (imeSt == ImeState::Confirmed && !composed.empty() && !view.snapshot.activeChannelId.empty()) {
+                ipcClient.sendCommand(ipc::makeCmdSendMessage(view.snapshot.activeChannelId, composed));
+            }
+        } else {
+            pad.update();
+
+            if (pad.justPressed(PadButton::Options)) {
+                view.showLogOverlay = !view.showLogOverlay;
+                if (view.showLogOverlay && view.daemonConnected) {
+                    ipcClient.sendCommand(ipc::makeCmdGetLogs());
+                }
+            }
+
+            if (pad.justPressed(PadButton::L1)) {
+                int p = static_cast<int>(view.activePane);
+                view.activePane = static_cast<UiPane>((p + 2) % 3);
+            }
+            if (pad.justPressed(PadButton::R1)) {
+                int p = static_cast<int>(view.activePane);
+                view.activePane = static_cast<UiPane>((p + 1) % 3);
+            }
+
+            if (pad.justPressed(PadButton::Triangle) && view.daemonConnected) {
+                ipcClient.sendCommand(ipc::makeCmdSetMute(!view.snapshot.micMuted));
+            }
+
+            if (pad.justPressed(PadButton::Circle)) {
+                if (view.snapshot.voiceStatus != VoiceStatus::Disconnected && view.daemonConnected) {
+                    ipcClient.sendCommand(ipc::makeCmdLeaveVoice());
+                } else {
+                    view.activePane = UiPane::Channels;
+                }
+            }
+
+            if (pad.justPressed(PadButton::Up)) {
+                if (view.activePane == UiPane::Guilds && view.selectedGuildIdx > 0) {
+                    --view.selectedGuildIdx;
+                } else if (view.activePane == UiPane::Channels && view.selectedChannelIdx > 0) {
+                    --view.selectedChannelIdx;
+                } else if (view.activePane == UiPane::Messages &&
+                           view.messageScrollOffset + 1 < static_cast<int>(view.snapshot.messages.size())) {
+                    ++view.messageScrollOffset;
+                }
+            }
+
+            if (pad.justPressed(PadButton::Down)) {
+                if (view.activePane == UiPane::Guilds &&
+                    view.selectedGuildIdx + 1 < static_cast<int>(view.snapshot.guilds.size())) {
+                    ++view.selectedGuildIdx;
+                } else if (view.activePane == UiPane::Channels &&
+                           view.selectedChannelIdx + 1 < static_cast<int>(view.snapshot.channels.size())) {
+                    ++view.selectedChannelIdx;
+                } else if (view.activePane == UiPane::Messages && view.messageScrollOffset > 0) {
+                    --view.messageScrollOffset;
+                }
+            }
+
+            if (pad.justPressed(PadButton::Cross) && view.daemonConnected) {
+                if (view.activePane == UiPane::Guilds &&
+                    view.selectedGuildIdx >= 0 &&
+                    view.selectedGuildIdx < static_cast<int>(view.snapshot.guilds.size())) {
+                    const auto& g = view.snapshot.guilds[static_cast<size_t>(view.selectedGuildIdx)];
+                    ipcClient.sendCommand(ipc::makeCmdSelectGuild(g.id));
+                    view.activePane = UiPane::Channels;
+                } else if (view.activePane == UiPane::Channels &&
+                           view.selectedChannelIdx >= 0 &&
+                           view.selectedChannelIdx < static_cast<int>(view.snapshot.channels.size())) {
+                    const auto& ch = view.snapshot.channels[static_cast<size_t>(view.selectedChannelIdx)];
+                    if (ch.isVoiceLike()) {
+                        ipcClient.sendCommand(ipc::makeCmdJoinVoice(view.snapshot.activeGuildId, ch.id));
+                    } else {
+                        ipcClient.sendCommand(ipc::makeCmdSelectChannel(view.snapshot.activeGuildId, ch.id));
+                        view.activePane = UiPane::Messages;
+                    }
+                } else if (view.activePane == UiPane::Messages && !view.snapshot.activeChannelId.empty()) {
+                    ime.open(sys.userId(), "PSCordia - Enviar mensaje", "Escribe tu mensaje...", "", 500);
+                }
+            }
+        }
+
+        // LED del DualShock 4 según estado de voz
+        if (view.snapshot.micMuted) {
+            pad.setLightBar(242, 63, 67);
+        } else if (view.snapshot.voiceStatus == VoiceStatus::Connected) {
+            pad.setLightBar(35, 165, 90);
+        } else {
+            pad.setLightBar(88, 101, 242);
+        }
+
+        ui.render(view);
+        SDL_Delay(16);
+    }
+
+    // Al cerrar la UI, solo desconectamos el socket local; pscordiad mantiene la llamada activa.
+    ipcClient.disconnect();
+    ui.shutdown();
+    pad.shutdown();
+    sys.shutdown();
+    return 0;
+}

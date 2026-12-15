@@ -1,0 +1,321 @@
+#include "pscordia/ui/app_ui.hpp"
+#include "pscordia/core/logger.hpp"
+
+#include <algorithm>
+
+namespace pscordia {
+
+namespace {
+
+constexpr SDL_Color kColHeader     { 24, 25, 28, 255 };
+constexpr SDL_Color kColRail       { 30, 31, 34, 255 };
+constexpr SDL_Color kColSidebar    { 43, 45, 49, 255 };
+constexpr SDL_Color kColChat       { 49, 51, 56, 255 };
+constexpr SDL_Color kColCard       { 35, 36, 40, 255 };
+constexpr SDL_Color kColBlurple    { 88, 101, 242, 255 };
+constexpr SDL_Color kColGreen      { 35, 165, 90, 255 };
+constexpr SDL_Color kColRed        { 242, 63, 67, 255 };
+constexpr SDL_Color kColYellow     { 240, 178, 50, 255 };
+constexpr SDL_Color kColText       { 242, 243, 245, 255 };
+constexpr SDL_Color kColMuted      { 148, 155, 164, 255 };
+constexpr SDL_Color kColBorder     { 63, 65, 71, 255 };
+
+}  // namespace
+
+AppUi::~AppUi() {
+    shutdown();
+}
+
+bool AppUi::init(const std::string& fontPath, const std::string& logoBmpPath) {
+    if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+        PSC_LOG_ERROR("UI", std::string("SDL_Init failed: ") + SDL_GetError());
+        return false;
+    }
+
+    if (TTF_Init() < 0) {
+        PSC_LOG_ERROR("UI", std::string("TTF_Init failed: ") + TTF_GetError());
+        return false;
+    }
+
+    window_ = SDL_CreateWindow(
+        "PSCordia",
+        SDL_WINDOWPOS_CENTERED,
+        SDL_WINDOWPOS_CENTERED,
+        kWidth,
+        kHeight,
+        SDL_WINDOW_SHOWN);
+    if (!window_) {
+        PSC_LOG_ERROR("UI", std::string("SDL_CreateWindow failed: ") + SDL_GetError());
+        return false;
+    }
+
+    renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!renderer_) {
+        renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
+    }
+    if (!renderer_) {
+        PSC_LOG_ERROR("UI", std::string("SDL_CreateRenderer failed: ") + SDL_GetError());
+        return false;
+    }
+
+    fontSmall_ = TTF_OpenFont(fontPath.c_str(), 16);
+    fontRegular_ = TTF_OpenFont(fontPath.c_str(), 20);
+    fontTitle_ = TTF_OpenFont(fontPath.c_str(), 26);
+    if (!fontRegular_) {
+        PSC_LOG_WARN("UI", "Failed to load font: " + fontPath);
+    }
+
+    SDL_Surface* bmp = SDL_LoadBMP(logoBmpPath.c_str());
+    if (bmp) {
+        logoTex_ = SDL_CreateTextureFromSurface(renderer_, bmp);
+        SDL_FreeSurface(bmp);
+    } else {
+        PSC_LOG_WARN("UI", "Could not load logo.bmp: " + logoBmpPath);
+    }
+
+    PSC_LOG_INFO("UI", "SDL2 1080p UI ready");
+    return true;
+}
+
+void AppUi::shutdown() {
+    if (logoTex_) {
+        SDL_DestroyTexture(logoTex_);
+        logoTex_ = nullptr;
+    }
+    if (fontSmall_) {
+        TTF_CloseFont(fontSmall_);
+        fontSmall_ = nullptr;
+    }
+    if (fontRegular_) {
+        TTF_CloseFont(fontRegular_);
+        fontRegular_ = nullptr;
+    }
+    if (fontTitle_) {
+        TTF_CloseFont(fontTitle_);
+        fontTitle_ = nullptr;
+    }
+    if (renderer_) {
+        SDL_DestroyRenderer(renderer_);
+        renderer_ = nullptr;
+    }
+    if (window_) {
+        SDL_DestroyWindow(window_);
+        window_ = nullptr;
+    }
+    TTF_Quit();
+    SDL_Quit();
+}
+
+void AppUi::drawRect(int x, int y, int w, int h, SDL_Color color) {
+    SDL_SetRenderDrawColor(renderer_, color.r, color.g, color.b, color.a);
+    SDL_Rect r { x, y, w, h };
+    SDL_RenderFillRect(renderer_, &r);
+}
+
+void AppUi::drawOutline(int x, int y, int w, int h, SDL_Color color) {
+    SDL_SetRenderDrawColor(renderer_, color.r, color.g, color.b, color.a);
+    SDL_Rect r { x, y, w, h };
+    SDL_RenderDrawRect(renderer_, &r);
+}
+
+void AppUi::drawText(const std::string& text, int x, int y, SDL_Color color, TTF_Font* font, int maxW) {
+    if (!font || text.empty() || !renderer_) {
+        return;
+    }
+    SDL_Surface* surf = (maxW > 0)
+        ? TTF_RenderUTF8_Blended_Wrapped(font, text.c_str(), color, static_cast<Uint32>(maxW))
+        : TTF_RenderUTF8_Blended(font, text.c_str(), color);
+    if (!surf) {
+        return;
+    }
+    SDL_Texture* tex = SDL_CreateTextureFromSurface(renderer_, surf);
+    if (tex) {
+        SDL_Rect dst { x, y, surf->w, surf->h };
+        SDL_RenderCopy(renderer_, tex, nullptr, &dst);
+        SDL_DestroyTexture(tex);
+    }
+    SDL_FreeSurface(surf);
+}
+
+void AppUi::render(const UiViewState& state) {
+    if (!renderer_) {
+        return;
+    }
+
+    const auto& snap = state.snapshot;
+
+    SDL_SetRenderDrawColor(renderer_, kColChat.r, kColChat.g, kColChat.b, 255);
+    SDL_RenderClear(renderer_);
+
+    // 1. Barra superior (72 px)
+    drawRect(0, 0, kWidth, 72, kColHeader);
+    if (logoTex_) {
+        SDL_Rect logoDst { 20, 10, 52, 52 };
+        SDL_RenderCopy(renderer_, logoTex_, nullptr, &logoDst);
+    }
+    drawText("PSCordia", 86, 18, kColText, fontTitle_);
+
+    const std::string dmnText = state.daemonConnected ? "Daemon: Conectado" : "Daemon: Desconectado";
+    drawRect(250, 20, 14, 14, state.daemonConnected ? kColGreen : kColRed);
+    drawText(dmnText, 272, 16, kColText, fontSmall_);
+
+    const SDL_Color gwCol = (snap.gatewayStatus == ConnectionStatus::Connected)
+        ? kColGreen
+        : (snap.gatewayStatus == ConnectionStatus::Error ? kColRed : kColYellow);
+    drawRect(470, 20, 14, 14, gwCol);
+    drawText(std::string("Discord: ") + connectionStatusLabel(snap.gatewayStatus), 492, 16, kColText, fontSmall_);
+
+    if (!snap.selfUser.username.empty()) {
+        const std::string who = snap.selfUser.globalName.empty() ? snap.selfUser.username : snap.selfUser.globalName;
+        drawText("Usuario: @" + who, 760, 16, kColMuted, fontSmall_);
+    }
+
+    drawText("[L1/R1] Panel   [X] Seleccionar/Escribir   [Triangulo] Mute   [Circulo] Salir Voz   [OPTIONS] Logs",
+             1040, 24, kColMuted, fontSmall_);
+
+    // 2. Columnas principales (y = 72..1080)
+    constexpr int kTop = 72;
+    constexpr int kRailW = 280;
+    constexpr int kChanW = 380;
+    constexpr int kChatX = kRailW + kChanW;
+    constexpr int kChatW = kWidth - kChatX;
+
+    drawRect(0, kTop, kRailW, kHeight - kTop, kColRail);
+    drawRect(kRailW, kTop, kChanW, kHeight - kTop, kColSidebar);
+    drawRect(kChatX, kTop, kChatW, kHeight - kTop, kColChat);
+
+    // Servidores (Guilds)
+    drawText("SERVIDORES", 20, kTop + 16, kColMuted, fontSmall_);
+    if (state.activePane == UiPane::Guilds) {
+        drawOutline(8, kTop + 8, kRailW - 16, kHeight - kTop - 16, kColBlurple);
+    }
+
+    int gy = kTop + 48;
+    for (size_t i = 0; i < snap.guilds.size() && gy < kHeight - 50; ++i) {
+        const bool isSel = (static_cast<int>(i) == state.selectedGuildIdx);
+        const bool isActive = (snap.guilds[i].id == snap.activeGuildId);
+        if (isSel || isActive) {
+            drawRect(14, gy, kRailW - 28, 42, isSel ? kColBlurple : kColCard);
+        }
+        drawText(snap.guilds[i].name.substr(0, 24), 24, gy + 9, kColText, fontRegular_);
+        gy += 48;
+    }
+
+    // Canales + Caja de Voz Persistente
+    drawText("CANALES", kRailW + 20, kTop + 16, kColMuted, fontSmall_);
+    if (state.activePane == UiPane::Channels) {
+        drawOutline(kRailW + 8, kTop + 8, kChanW - 16, kHeight - kTop - 210, kColBlurple);
+    }
+
+    int cy = kTop + 48;
+    for (size_t i = 0; i < snap.channels.size() && cy < kHeight - 230; ++i) {
+        const auto& ch = snap.channels[i];
+        const bool isSel = (static_cast<int>(i) == state.selectedChannelIdx);
+        const bool isCurrent = (ch.id == snap.activeChannelId || ch.id == snap.voiceChannelId);
+        if (isSel || isCurrent) {
+            drawRect(kRailW + 14, cy, kChanW - 28, 38, isSel ? kColBlurple : kColCard);
+        }
+        const std::string prefix = ch.isVoiceLike() ? "[VOZ] " : "# ";
+        drawText((prefix + ch.name).substr(0, 30), kRailW + 24, cy + 7, kColText, fontRegular_);
+        cy += 42;
+    }
+
+    // Panel inferior de Voz Activa (sigue en segundo plano al abrir juegos)
+    constexpr int kVoiceBoxY = kHeight - 196;
+    drawRect(kRailW + 10, kVoiceBoxY, kChanW - 20, 184, kColCard);
+    drawOutline(kRailW + 10, kVoiceBoxY, kChanW - 20, 184,
+                snap.voiceStatus == VoiceStatus::Connected ? kColGreen : kColBorder);
+
+    drawText(voiceStatusLabel(snap.voiceStatus), kRailW + 24, kVoiceBoxY + 12,
+             snap.voiceStatus == VoiceStatus::Connected ? kColGreen : kColText, fontRegular_);
+
+    if (!snap.voiceChannelName.empty()) {
+        drawText("Canal: " + snap.voiceChannelName, kRailW + 24, kVoiceBoxY + 42, kColMuted, fontSmall_);
+    }
+
+    const std::string daveBadge = snap.daveEnabled
+        ? (snap.daveActive ? "DAVE E2EE: Activo" : "DAVE E2EE: Listo")
+        : "DAVE E2EE: Desactivado (build base)";
+    drawText(daveBadge, kRailW + 24, kVoiceBoxY + 66, snap.daveActive ? kColGreen : kColYellow, fontSmall_);
+
+    drawText(snap.micMuted ? "MICRO: MUTEADO [Triangulo]" : "MICRO: ACTIVO [Triangulo]",
+             kRailW + 24, kVoiceBoxY + 92, snap.micMuted ? kColRed : kColText, fontSmall_);
+
+    // Medidor RMS del micrófono
+    drawRect(kRailW + 24, kVoiceBoxY + 120, kChanW - 68, 10, kColRail);
+    const int meterW = static_cast<int>(std::min(1.0f, snap.micRms * 12.0f) * (kChanW - 68));
+    if (meterW > 0 && !snap.micMuted) {
+        drawRect(kRailW + 24, kVoiceBoxY + 120, meterW, 10, kColGreen);
+    }
+
+    std::string spkLine = "Hablando: ";
+    int spkCount = 0;
+    for (const auto& sp : snap.speakers) {
+        if (sp.speaking) {
+            if (spkCount > 0) spkLine += ", ";
+            spkLine += sp.displayName;
+            ++spkCount;
+        }
+    }
+    if (spkCount == 0) spkLine += "-";
+    drawText(spkLine, kRailW + 24, kVoiceBoxY + 142, kColMuted, fontSmall_, kChanW - 48);
+
+    // Área de Chat
+    if (state.activePane == UiPane::Messages) {
+        drawOutline(kChatX + 8, kTop + 8, kChatW - 16, kHeight - kTop - 16, kColBlurple);
+    }
+
+    if (!state.daemonConnected) {
+        drawRect(kChatX + 40, kTop + 40, kChatW - 80, 140, kColCard);
+        drawOutline(kChatX + 40, kTop + 40, kChatW - 80, 140, kColYellow);
+        drawText("Esperando al daemon en segundo plano (pscordiad) en 127.0.0.1:41907...",
+                 kChatX + 60, kTop + 60, kColYellow, fontTitle_);
+        drawText("Carga dist/pscordiad.elf via GoldHEN Payload Loader (/data/payloads/) para mantener la voz activa incluso mientras juegas.",
+                 kChatX + 60, kTop + 104, kColText, fontRegular_, kChatW - 120);
+    } else if (!snap.configLoaded && !snap.configError.empty()) {
+        drawRect(kChatX + 40, kTop + 40, kChatW - 80, 120, kColCard);
+        drawOutline(kChatX + 40, kTop + 40, kChatW - 80, 120, kColRed);
+        drawText("Error de configuracion: " + snap.configError,
+                 kChatX + 60, kTop + 64, kColRed, fontRegular_, kChatW - 120);
+    } else {
+        int my = kHeight - 130;
+        const int total = static_cast<int>(snap.messages.size());
+        const int startIdx = std::max(0, total - 1 - state.messageScrollOffset);
+        for (int i = startIdx; i >= 0 && my > kTop + 30; --i) {
+            const auto& msg = snap.messages[static_cast<size_t>(i)];
+            const std::string line = msg.authorName + ": " + msg.content;
+            my -= 52;
+            drawText(line, kChatX + 26, my, kColText, fontRegular_, kChatW - 60);
+        }
+    }
+
+    // Barra inferior de escritura (IME PS4)
+    drawRect(kChatX + 20, kHeight - 74, kChatW - 40, 52, kColCard);
+    drawOutline(kChatX + 20, kHeight - 74, kChatW - 40, 52, kColBorder);
+    drawText("Pulsa [X] para abrir el teclado nativo de PS4 y enviar un mensaje",
+             kChatX + 38, kHeight - 59, kColMuted, fontRegular_);
+
+    if (!state.bannerError.empty()) {
+        drawRect(kChatX + 20, kTop + 16, kChatW - 40, 40, kColRed);
+        drawText(state.bannerError, kChatX + 34, kTop + 24, kColText, fontSmall_);
+    }
+
+    // Overlay de Logs [OPTIONS]
+    if (state.showLogOverlay) {
+        drawRect(120, 110, kWidth - 240, kHeight - 220, SDL_Color{15, 16, 20, 240});
+        drawOutline(120, 110, kWidth - 240, kHeight - 220, kColBlurple);
+        drawText("LOGS DEL DAEMON / UI (Pulsa [OPTIONS] para cerrar)", 144, 126, kColYellow, fontTitle_);
+
+        int ly = 174;
+        const size_t nLogs = snap.recentLogs.size();
+        const size_t first = nLogs > 32 ? (nLogs - 32) : 0;
+        for (size_t i = first; i < nLogs && ly < kHeight - 140; ++i) {
+            drawText(snap.recentLogs[i], 144, ly, kColText, fontSmall_, kWidth - 290);
+            ly += 22;
+        }
+    }
+
+    SDL_RenderPresent(renderer_);
+}
+
+}  // namespace pscordia

@@ -1,0 +1,214 @@
+#include "pscordia/platform/ps4_audio.hpp"
+#include "pscordia/core/logger.hpp"
+#include "pscordia/platform/orbis_audio_in_abi.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+#ifdef __PS4__
+#include <orbis/AudioOut.h>
+#endif
+
+namespace pscordia {
+
+Ps4Audio::~Ps4Audio() {
+    shutdown();
+}
+
+bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
+    if (running_.load()) {
+        return true;
+    }
+
+    userId_ = userId;
+    inputGain_ = cfg.inputGain;
+    outputVolume_ = cfg.outputVolume;
+    muted_.store(cfg.startMuted, std::memory_order_relaxed);
+    micRing_.clear();
+    playbackRing_.clear();
+
+#ifdef __PS4__
+    sceAudioOutInit();
+
+    // Orden de fallback: puerto preferido -> VOICE (2) -> BGM (1) -> MAIN (0)
+    // VOICE/BGM permiten mezclar el audio de Discord mientras hay un juego en primer plano.
+    std::array<int32_t, 3> order {
+        static_cast<int32_t>(cfg.outputPort),
+        static_cast<int32_t>(AudioOutPortPreference::Bgm),
+        static_cast<int32_t>(AudioOutPortPreference::Main)
+    };
+
+    for (size_t i = 0; i < order.size(); ++i) {
+        const int32_t portType = order[i];
+        bool duplicate = false;
+        for (size_t j = 0; j < i; ++j) {
+            if (order[j] == portType) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) {
+            continue;
+        }
+
+        outHandle_ = sceAudioOutOpen(
+            userId_,
+            static_cast<OrbisAudioOutPort>(portType),
+            0,
+            kHwGrainSamples,
+            kSampleRate,
+            ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
+        if (outHandle_ >= 0) {
+            spkOpen_.store(true);
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "libSceAudioOut opened (port_type=%d, 48kHz stereo)", portType);
+            PSC_LOG_INFO("AUD", buf);
+            break;
+        }
+    }
+
+    if (outHandle_ < 0) {
+        PSC_LOG_WARN("AUD", "All sceAudioOutOpen attempts failed");
+    }
+
+    sceAudioInInit();
+    inHandle_ = sceAudioInOpen(userId_, PS4_AUDIO_IN_PORT_TYPE_VOICE, 0, kHwGrainSamples, kSampleRate, 0);
+    if (inHandle_ >= 0) {
+        micOpen_.store(true);
+        PSC_LOG_INFO("AUD", "libSceAudioIn opened (48kHz mic)");
+    } else {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "sceAudioInOpen failed: 0x%08X", static_cast<unsigned>(inHandle_));
+        PSC_LOG_WARN("AUD", buf);
+    }
+#endif
+
+    running_.store(true);
+    captureThread_ = std::thread(&Ps4Audio::captureLoop, this);
+    playbackThread_ = std::thread(&Ps4Audio::playbackLoop, this);
+    return true;
+}
+
+void Ps4Audio::shutdown() {
+    if (!running_.exchange(false)) {
+        return;
+    }
+
+    if (captureThread_.joinable()) {
+        captureThread_.join();
+    }
+    if (playbackThread_.joinable()) {
+        playbackThread_.join();
+    }
+
+#ifdef __PS4__
+    if (inHandle_ >= 0) {
+        sceAudioInClose(inHandle_);
+        inHandle_ = -1;
+    }
+    if (outHandle_ >= 0) {
+        sceAudioOutClose(outHandle_);
+        outHandle_ = -1;
+    }
+#endif
+    micOpen_.store(false);
+    spkOpen_.store(false);
+}
+
+bool Ps4Audio::readMicFrame48kMono(int16_t* dst960) {
+    if (!dst960 || micRing_.availableRead() < static_cast<size_t>(kOpusFrameSamples)) {
+        return false;
+    }
+    micRing_.pop(dst960, kOpusFrameSamples);
+    return true;
+}
+
+bool Ps4Audio::writePlaybackFrame48kStereo(const int16_t* src960Stereo) {
+    if (!src960Stereo) {
+        return false;
+    }
+    constexpr size_t stereoSamples = static_cast<size_t>(kOpusFrameSamples) * 2;
+    return playbackRing_.push(src960Stereo, stereoSamples) == stereoSamples;
+}
+
+void Ps4Audio::setMuted(bool muted) {
+    muted_.store(muted, std::memory_order_relaxed);
+    if (muted) {
+        micRms_.store(0.0f, std::memory_order_relaxed);
+    }
+}
+
+void Ps4Audio::captureLoop() {
+    int16_t grain[kHwGrainSamples] {};
+
+    while (running_.load(std::memory_order_relaxed)) {
+#ifdef __PS4__
+        if (inHandle_ >= 0) {
+            const int32_t rc = sceAudioInInput(inHandle_, grain);
+            if (rc < 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+        } else {
+            std::memset(grain, 0, sizeof(grain));
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+#else
+        std::memset(grain, 0, sizeof(grain));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+#endif
+
+        if (muted_.load(std::memory_order_relaxed)) {
+            std::memset(grain, 0, sizeof(grain));
+            micRms_.store(0.0f, std::memory_order_relaxed);
+        } else {
+            double sumSq = 0.0;
+            for (int i = 0; i < kHwGrainSamples; ++i) {
+                float s = static_cast<float>(grain[i]) * inputGain_;
+                s = std::max(-32768.0f, std::min(32767.0f, s));
+                grain[i] = static_cast<int16_t>(s);
+                const float norm = s / 32768.0f;
+                sumSq += static_cast<double>(norm) * static_cast<double>(norm);
+            }
+            const float rms = static_cast<float>(std::sqrt(sumSq / kHwGrainSamples));
+            micRms_.store(rms, std::memory_order_relaxed);
+        }
+
+        micRing_.push(grain, kHwGrainSamples);
+    }
+}
+
+void Ps4Audio::playbackLoop() {
+    int16_t grainStereo[kHwGrainSamples * 2] {};
+
+    while (running_.load(std::memory_order_relaxed)) {
+        constexpr size_t stereoCount = static_cast<size_t>(kHwGrainSamples) * 2;
+        if (playbackRing_.availableRead() >= stereoCount) {
+            playbackRing_.pop(grainStereo, stereoCount);
+            if (outputVolume_ != 1.0f) {
+                for (size_t i = 0; i < stereoCount; ++i) {
+                    float s = static_cast<float>(grainStereo[i]) * outputVolume_;
+                    grainStereo[i] = static_cast<int16_t>(std::max(-32768.0f, std::min(32767.0f, s)));
+                }
+            }
+        } else {
+            std::memset(grainStereo, 0, sizeof(grainStereo));
+        }
+
+#ifdef __PS4__
+        if (outHandle_ >= 0) {
+            sceAudioOutOutput(outHandle_, grainStereo);
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+#else
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+#endif
+    }
+}
+
+}  // namespace pscordia
