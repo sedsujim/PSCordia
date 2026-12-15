@@ -144,6 +144,9 @@ if(PS4)
         samplerate
         z
         SceVideoOut
+        ScePigletv2VSH
+        SceSysUtil
+        SceAudioOut
         ScePad
         SceImeDialog
         SceCommonDialog
