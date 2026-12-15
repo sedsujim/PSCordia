@@ -24,7 +24,7 @@ RUN pacman-key --init && pacman-key --populate archlinux && \
     pacman -Syu --noconfirm && \
     pacman -S --noconfirm --needed \
       git cmake ninja curl wget python perl dotnet-sdk \
-      ca-certificates ttf-dejavu \
+      ca-certificates ttf-dejavu libxml2-legacy \
       ps4-openorbis \
       ps4-openorbis-vars \
       ps4-openorbis-pkg-config \
