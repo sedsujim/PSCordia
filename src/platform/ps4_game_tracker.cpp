@@ -6,7 +6,9 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <curl/curl.h>
 #include <fstream>
+#include <mbedtls/md.h>
 #include <nlohmann/json.hpp>
 #include <vector>
 
@@ -20,6 +22,8 @@ namespace pscordia {
 namespace {
 
 constexpr const char* kGamesOverridePath = "/data/pscordia/games.json";
+constexpr const char* kTitleCachePath = "/data/pscordia/title_cache.json";
+constexpr const char* kDetectableIndexPath = "/data/pscordia/detectable_index.txt";
 constexpr const char* kPlaytimePath = "/data/pscordia/playtime.json";
 
 struct DetectableGameEntry {
@@ -234,7 +238,7 @@ std::string normalizeForMatch(const std::string& s) {
     norm.reserve(clean.size());
     bool prevSpace = true;
     for (unsigned char c : clean) {
-        if (std::isalnum(c)) {
+        if (c < 128 && std::isalnum(c)) {
             norm.push_back(static_cast<char>(std::tolower(c)));
             prevSpace = false;
         } else {
@@ -248,6 +252,134 @@ std::string normalizeForMatch(const std::string& s) {
         norm.pop_back();
     }
     return norm;
+}
+
+bool containsWordBoundary(const std::string& haystack, const std::string& needle) {
+    if (needle.empty() || haystack.size() < needle.size()) {
+        return false;
+    }
+    size_t pos = 0;
+    while ((pos = haystack.find(needle, pos)) != std::string::npos) {
+        const bool leftOk = (pos == 0 || haystack[pos - 1] == ' ');
+        const size_t endPos = pos + needle.size();
+        const bool rightOk = (endPos == haystack.size() || haystack[endPos] == ' ');
+        if (leftOk && rightOk) {
+            return true;
+        }
+        ++pos;
+    }
+    return false;
+}
+
+size_t boundedWriteCallback(char* ptr, size_t size, size_t nmemb, void* userdata) {
+    auto* out = static_cast<std::string*>(userdata);
+    constexpr size_t kMaxBytes = 32768;
+    const size_t total = size * nmemb;
+    const size_t avail = (out->size() < kMaxBytes) ? (kMaxBytes - out->size()) : 0;
+    const size_t take = std::min(total, avail);
+    if (take > 0) {
+        out->append(ptr, take);
+    }
+    return take;
+}
+
+bool httpGetSmall(const std::string& url, std::string& outBody) {
+    outBody.clear();
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        return false;
+    }
+
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "PSCordia/1.0");
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, boundedWriteCallback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &outBody);
+
+    const CURLcode rc = curl_easy_perform(curl);
+    long httpCode = 0;
+    if (rc == CURLE_OK) {
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+    }
+    curl_easy_cleanup(curl);
+    return (rc == CURLE_OK && httpCode == 200 && !outBody.empty());
+}
+
+std::string fetchTitleFromSerialStation(const std::string& titleId) {
+    std::string body;
+    const std::string url = "https://api.serialstation.com/v1/title-ids/" + titleId;
+    if (!httpGetSmall(url, body)) {
+        return "";
+    }
+    const nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) {
+        return "";
+    }
+    if (j.contains("name") && j["name"].is_string()) {
+        std::string name = j["name"].get<std::string>();
+        if (!name.empty() && name != "Unknown Title") {
+            return name;
+        }
+    }
+    return "";
+}
+
+std::string fetchTitleFromSonyTmdb(const std::string& titleId) {
+    static constexpr uint8_t kTmdbHmacKey[64] = {
+        0xF5, 0xDE, 0x66, 0xD2, 0x68, 0x0E, 0x25, 0x5B,
+        0x2D, 0xF7, 0x9E, 0x74, 0xF8, 0x90, 0xEB, 0xF3,
+        0x49, 0x26, 0x2F, 0x61, 0x8B, 0xCA, 0xE2, 0xA9,
+        0xAC, 0xCD, 0xEE, 0x51, 0x56, 0xCE, 0x8D, 0xF2,
+        0xCD, 0xF2, 0xD4, 0x8C, 0x71, 0x17, 0x3C, 0xDC,
+        0x25, 0x94, 0x46, 0x5B, 0x87, 0x40, 0x5D, 0x19,
+        0x7C, 0xF1, 0xAE, 0xD3, 0xB7, 0xE9, 0x67, 0x1E,
+        0xEB, 0x56, 0xCA, 0x67, 0x53, 0xC2, 0xE6, 0xB0
+    };
+
+    const mbedtls_md_info_t* mdInfo = mbedtls_md_info_from_type(MBEDTLS_MD_SHA1);
+    if (!mdInfo) {
+        return "";
+    }
+
+    const std::string id00 = titleId + "_00";
+    uint8_t digest[20] {};
+    if (mbedtls_md_hmac(mdInfo,
+                        kTmdbHmacKey,
+                        sizeof(kTmdbHmacKey),
+                        reinterpret_cast<const unsigned char*>(id00.data()),
+                        id00.size(),
+                        digest) != 0) {
+        return "";
+    }
+
+    char hex[41] {};
+    for (int i = 0; i < 20; ++i) {
+        std::snprintf(hex + i * 2, 3, "%02X", digest[i]);
+    }
+
+    const std::string url = "https://tmdb.np.dl.playstation.net/tmdb2/" +
+                            id00 + "_" + hex + "/" + id00 + ".json";
+    std::string body;
+    if (!httpGetSmall(url, body)) {
+        return "";
+    }
+
+    const nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) {
+        return "";
+    }
+    if (j.contains("names") && j["names"].is_array() && !j["names"].empty()) {
+        const auto& first = j["names"][0];
+        if (first.is_object() && first.contains("name") && first["name"].is_string()) {
+            return first["name"].get<std::string>();
+        }
+    }
+    return "";
 }
 
 std::string parseSfoTitle(const std::string& path) {
@@ -529,6 +661,7 @@ void Ps4GameTracker::init() {
         return;
     }
     loadCustomOverrides();
+    loadTitleCache();
     loadPlaytime();
     ensureDynamicApis();
     initialized_ = true;
@@ -621,28 +754,39 @@ void Ps4GameTracker::resolveGameInfo(const std::string& titleId,
         outName = ovIt->second.name;
         outAppId = ovIt->second.applicationId;
         if (!outName.empty()) {
+            PSC_LOG_INFO("PRESENCE", "Resolved titleId=" + titleId + " via override -> name='" +
+                                         outName + "' app_id='" +
+                                         (outAppId.empty() ? std::string("none") : outAppId) + "'");
             return;
         }
     }
 
-    // 2. Leer TITLE real desde param.sfo de la PS4
-    const std::string sfoPaths[] = {
-        "/system_data/priv/appmeta/" + titleId + "/param.sfo",
-        "/mnt/sandbox/pfsmnt/" + titleId + "-app0/sce_sys/param.sfo",
-        "/user/appmeta/" + titleId + "/param.sfo",
-    };
-
     std::string rawTitle;
     const char* titleSource = "none";
-    for (const auto& p : sfoPaths) {
-        rawTitle = parseSfoTitle(p);
-        if (!rawTitle.empty()) {
-            titleSource = "sfo";
-            break;
+
+    // 2. Caché persistente local (/data/pscordia/title_cache.json)
+    const auto cacheIt = titleCache_.find(titleId);
+    if (cacheIt != titleCache_.end() && !cacheIt->second.empty()) {
+        rawTitle = cacheIt->second;
+        titleSource = "cache";
+    }
+
+    // 3. Leer TITLE real desde param.sfo / pronunciation.xml
+    if (rawTitle.empty()) {
+        const std::string sfoPaths[] = {
+            "/system_data/priv/appmeta/" + titleId + "/param.sfo",
+            "/mnt/sandbox/pfsmnt/" + titleId + "-app0/sce_sys/param.sfo",
+            "/user/appmeta/" + titleId + "/param.sfo",
+        };
+        for (const auto& p : sfoPaths) {
+            rawTitle = parseSfoTitle(p);
+            if (!rawTitle.empty()) {
+                titleSource = "sfo";
+                break;
+            }
         }
     }
 
-    // 2b. Fallback a /user/appmeta/<TITLE_ID>/pronunciation.xml
     if (rawTitle.empty()) {
         rawTitle = parsePronunciationXmlTitle("/user/appmeta/" + titleId + "/pronunciation.xml");
         if (!rawTitle.empty()) {
@@ -650,35 +794,176 @@ void Ps4GameTracker::resolveGameInfo(const std::string& titleId,
         }
     }
 
-    // 3. Fallback estático por TITLE_ID si el SFO no fuera accesible
+    // 4. Tabla integrada por TITLE_ID
     if (rawTitle.empty()) {
         for (const auto& fb : kTitleIdFallbacks) {
             if (titleId == fb.titleId) {
                 rawTitle = fb.name;
-                titleSource = "fallback";
+                titleSource = "builtin";
                 break;
             }
         }
     }
-    PSC_LOG_INFO("PRESENCE", "Resolved titleId=" + titleId + " via " + titleSource +
-                                 " raw='" + (rawTitle.empty() ? std::string("<empty>") : rawTitle) + "'");
+
+    // 5. Resolución online universal: SerialStation API -> Sony TMDB
+    if (rawTitle.empty()) {
+        rawTitle = fetchTitleFromSerialStation(titleId);
+        if (!rawTitle.empty()) {
+            titleSource = "serialstation";
+        } else {
+            rawTitle = fetchTitleFromSonyTmdb(titleId);
+            if (!rawTitle.empty()) {
+                titleSource = "sony_tmdb";
+            }
+        }
+        if (!rawTitle.empty()) {
+            titleCache_[titleId] = rawTitle;
+            saveTitleCache();
+        }
+    }
 
     const std::string cleaned = cleanDisplayTitle(rawTitle);
     const std::string norm = normalizeForMatch(cleaned);
 
-    // 4. Coincidencia contra la tabla de juegos detectables oficiales de Discord
+    // 6. Buscar coincidencia en el índice completo (/data/pscordia/detectable_index.txt)
+    bool matched = false;
     if (!norm.empty()) {
+        matched = lookupDetectableIndex(norm, outName, outAppId);
+    }
+
+    // 7. Fallback contra la tabla mínima integrada
+    if (!matched && !norm.empty()) {
         for (const auto& entry : kDetectableGames) {
             if (norm == entry.matchKey || norm.find(entry.matchKey) != std::string::npos) {
                 outName = entry.canonicalName;
                 outAppId = entry.applicationId;
-                return;
+                matched = true;
+                break;
             }
         }
     }
 
-    // Si es un juego no listado en la tabla oficial, mostramos el título limpio del SFO (sin application_id)
-    outName = cleaned.empty() ? titleId : cleaned;
+    if (!matched) {
+        outName = cleaned.empty() ? titleId : cleaned;
+        outAppId.clear();
+    }
+
+    PSC_LOG_INFO("PRESENCE", "Resolved titleId=" + titleId + " via " + titleSource +
+                                 " raw='" + (rawTitle.empty() ? std::string("<empty>") : rawTitle) +
+                                 "' -> name='" + outName + "' app_id='" +
+                                 (outAppId.empty() ? std::string("none") : outAppId) + "'");
+}
+
+void Ps4GameTracker::loadTitleCache() {
+    std::ifstream f(kTitleCachePath);
+    if (!f.is_open()) {
+        return;
+    }
+    const nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) {
+        return;
+    }
+    for (auto it = j.begin(); it != j.end(); ++it) {
+        if (it.value().is_string()) {
+            const std::string val = it.value().get<std::string>();
+            if (!val.empty()) {
+                titleCache_[it.key()] = val;
+            }
+        }
+    }
+    PSC_LOG_INFO("PRESENCE", "Loaded " + std::to_string(titleCache_.size()) + " cached titles");
+}
+
+void Ps4GameTracker::saveTitleCache() const {
+    ensureDataDirectory(kDefaultDataDir);
+    nlohmann::json j = nlohmann::json::object();
+    for (const auto& kv : titleCache_) {
+        j[kv.first] = kv.second;
+    }
+    std::ofstream f(kTitleCachePath, std::ios::trunc);
+    if (f.is_open()) {
+        f << j.dump(2) << "\n";
+    }
+}
+
+bool Ps4GameTracker::lookupDetectableIndex(const std::string& normTitle,
+                                           std::string& outName,
+                                           std::string& outAppId) const {
+    if (normTitle.empty()) {
+        return false;
+    }
+    std::ifstream f(kDetectableIndexPath);
+    if (!f.is_open()) {
+        return false;
+    }
+
+    std::string line;
+    line.reserve(256);
+
+    bool hasContained = false;
+    size_t bestContainedLen = 0;
+    std::string bestContainedName;
+    std::string bestContainedAppId;
+
+    bool hasPrefix = false;
+    size_t bestPrefixLen = SIZE_MAX;
+    std::string bestPrefixName;
+    std::string bestPrefixAppId;
+
+    while (std::getline(f, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const size_t t1 = line.find('\t');
+        if (t1 == std::string::npos) continue;
+        const size_t t2 = line.find('\t', t1 + 1);
+        if (t2 == std::string::npos) continue;
+
+        const std::string key = line.substr(0, t1);
+        const std::string appId = line.substr(t1 + 1, t2 - (t1 + 1));
+        const std::string canon = line.substr(t2 + 1);
+        if (key.empty() || appId.empty() || canon.empty()) {
+            continue;
+        }
+
+        // 1. Coincidencia exacta
+        if (key == normTitle) {
+            outName = canon;
+            outAppId = appId;
+            return true;
+        }
+
+        // 2. El nombre del juego contiene la entrada de Discord con fronteras de palabra
+        if (key.size() >= 5 && key.size() > bestContainedLen && containsWordBoundary(normTitle, key)) {
+            hasContained = true;
+            bestContainedLen = key.size();
+            bestContainedName = canon;
+            bestContainedAppId = appId;
+            continue;
+        }
+
+        // 3. El índice tiene un sufijo adicional (ej. "Legacy" / "Windows Edition")
+        if (!hasContained && normTitle.size() >= 6 &&
+            key.size() > normTitle.size() + 1 && key.size() < bestPrefixLen &&
+            key.compare(0, normTitle.size(), normTitle) == 0 && key[normTitle.size()] == ' ') {
+            hasPrefix = true;
+            bestPrefixLen = key.size();
+            bestPrefixName = canon;
+            bestPrefixAppId = appId;
+        }
+    }
+
+    if (hasContained) {
+        outName = std::move(bestContainedName);
+        outAppId = std::move(bestContainedAppId);
+        return true;
+    }
+    if (hasPrefix) {
+        outName = std::move(bestPrefixName);
+        outAppId = std::move(bestPrefixAppId);
+        return true;
+    }
+    return false;
 }
 
 void Ps4GameTracker::loadCustomOverrides() {
@@ -759,6 +1044,7 @@ bool Ps4GameTracker::poll(int64_t nowEpochMs, ActiveGameInfo& outCurrent) {
     std::lock_guard<std::mutex> lk(mutex_);
     if (!initialized_) {
         loadCustomOverrides();
+        loadTitleCache();
         loadPlaytime();
         ensureDynamicApis();
         initialized_ = true;

@@ -40,8 +40,11 @@ private:
     bool isIgnoredTitleId(const std::string& titleId) const;
     void resolveGameInfo(const std::string& titleId, std::string& outName, std::string& outAppId) const;
     void loadCustomOverrides();
+    void loadTitleCache();
+    void saveTitleCache() const;
     void loadPlaytime();
     void savePlaytime() const;
+    bool lookupDetectableIndex(const std::string& normTitle, std::string& outName, std::string& outAppId) const;
     void accumulatePlaytimeLocked(int64_t nowEpochMs);
 
     mutable std::mutex mutex_;
@@ -52,6 +55,7 @@ private:
     int64_t lastSaveMs_ = 0;
 
     std::unordered_map<std::string, CustomGameOverride> customOverrides_;
+    mutable std::unordered_map<std::string, std::string> titleCache_;
     std::unordered_map<std::string, PlaytimeEntry> playtime_;
 };
 
