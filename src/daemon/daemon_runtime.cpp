@@ -6,11 +6,14 @@
 #include "pscordia/discord/rest_client.hpp"
 #include "pscordia/ipc/ipc_protocol.hpp"
 #include "pscordia/ipc/ipc_server.hpp"
+#include "pscordia/ipc/video_frame_bridge.hpp"
 #include "pscordia/platform/ps4_audio.hpp"
 #include "pscordia/platform/ps4_random.hpp"
 #include "pscordia/voice/dave_session.hpp"
+#include "pscordia/voice/stream_engine.hpp"
 #include "pscordia/voice/voice_engine.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <deque>
 #include <memory>
@@ -85,14 +88,18 @@ void DaemonRuntime::runLoop() {
 
     PSC_LOG_INFO("DAEMON", "[4/8] Creating RestClient");
     auto rest = std::make_unique<RestClient>(config);
-    PSC_LOG_INFO("DAEMON", "[5/8] Creating VoiceEngine");
+    PSC_LOG_INFO("DAEMON", "[5/8] Creating VoiceEngine, VideoFrameServer & StreamEngine");
+    auto videoServer = std::make_unique<VideoFrameServer>();
+    videoServer->start(kDefaultVideoPort);
     auto voice = std::make_unique<VoiceEngine>(config, *audio);
+    auto stream = std::make_unique<StreamEngine>(config, *audio, *videoServer);
     PSC_LOG_INFO("DAEMON", "[6/8] Creating GatewayClient & IpcServer");
     auto gateway = std::make_unique<GatewayClient>(config);
     auto ipcServer = std::make_unique<IpcServer>();
 
     std::mutex stateMutex;
     DaemonStateSnapshot state;
+    std::string voiceSessionId;
     state.configLoaded = configOk;
     state.configError = cfgErr;
     state.daveEnabled = DaveSession::isCompiledWithDave();
@@ -141,6 +148,16 @@ void DaemonRuntime::runLoop() {
         }
     });
 
+    stream->setStatusCallback([&](StreamStatus sst, const std::string& skey, const std::string& slabel) {
+        {
+            std::lock_guard<std::mutex> lk(stateMutex);
+            state.streamStatus = sst;
+            state.activeStreamKey = skey;
+            state.activeStreamLabel = slabel;
+        }
+        ipcServer->broadcast(ipc::makeEventStreamStatus(sst, skey, slabel));
+    });
+
     auto wireGatewayCallbacks = [&]() -> GatewayCallbacks {
         return GatewayCallbacks{
             [&](ConnectionStatus st) {
@@ -186,10 +203,69 @@ void DaemonRuntime::runLoop() {
                 }
             },
             [&](const std::string& gid, const std::string& cid, const std::string& uid, const std::string& sid) {
+                {
+                    std::lock_guard<std::mutex> lk(stateMutex);
+                    voiceSessionId = cid.empty() ? "" : sid;
+                }
+                if (cid.empty()) {
+                    stream->stop();
+                }
                 voice->onVoiceStateUpdate(gid, cid, uid, sid);
             },
             [&](const std::string& gid, const std::string& ep, const std::string& tok) {
                 voice->onVoiceServerUpdate(gid, ep, tok);
+            },
+            [&](const std::string& gid, const std::string& cid, const std::string& uid, const std::string& uname, bool selfStream) {
+                std::vector<ActiveStream> copyStreams;
+                bool changed = false;
+                {
+                    std::lock_guard<std::mutex> lk(stateMutex);
+                    if (selfStream && !gid.empty() && !cid.empty()) {
+                        const std::string skey = "guild:" + gid + ":" + cid + ":" + uid;
+                        bool found = false;
+                        for (auto& existing : state.availableStreams) {
+                            if (existing.userId == uid) {
+                                if (existing.streamKey != skey || existing.username != uname) {
+                                    existing.streamKey = skey;
+                                    existing.guildId = gid;
+                                    existing.channelId = cid;
+                                    existing.username = uname;
+                                    changed = true;
+                                }
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (!found) {
+                            state.availableStreams.push_back(ActiveStream{skey, gid, cid, uid, uname});
+                            changed = true;
+                        }
+                    } else {
+                        const size_t before = state.availableStreams.size();
+                        state.availableStreams.erase(
+                            std::remove_if(state.availableStreams.begin(), state.availableStreams.end(),
+                                           [&](const ActiveStream& a) { return a.userId == uid; }),
+                            state.availableStreams.end());
+                        changed = (state.availableStreams.size() != before);
+                    }
+                    if (changed) {
+                        copyStreams = state.availableStreams;
+                    }
+                }
+                if (changed) {
+                    ipcServer->broadcast(ipc::makeEventActiveStreams(copyStreams));
+                }
+            },
+            [&](const std::string& skey, const std::string& rtcServerId) {
+                stream->onStreamCreate(skey, rtcServerId);
+            },
+            [&](const std::string& skey, const std::string& ep, const std::string& tok) {
+                stream->onStreamServerUpdate(skey, ep, tok);
+            },
+            [&](const std::string& skey) {
+                if (stream->activeStreamKey() == skey) {
+                    stream->stop();
+                }
             },
             [&](const std::string& errMsg) {
                 ipcServer->broadcast(ipc::makeEventError(errMsg));
@@ -304,6 +380,11 @@ void DaemonRuntime::runLoop() {
                         VoiceStatus::Connecting, gid, cid, cname, audio->isMuted(), voice->isDaveActive()));
                 }
             } else if (cmd == "leave_voice") {
+                const std::string activeKey = stream->activeStreamKey();
+                if (!activeKey.empty()) {
+                    gateway->sendStreamDelete(activeKey);
+                }
+                stream->stop();
                 std::string gid;
                 {
                     std::lock_guard<std::mutex> lk(stateMutex);
@@ -313,6 +394,65 @@ void DaemonRuntime::runLoop() {
                     gateway->sendVoiceStateUpdate(gid, "", audio->isMuted(), false);
                 }
                 voice->disconnect();
+            } else if (cmd == "watch_stream") {
+                const std::string skey = t.cmd.value("stream_key", "");
+                std::string selfUid, sid, vcid, label, streamerUid;
+                {
+                    std::lock_guard<std::mutex> lk(stateMutex);
+                    selfUid = state.selfUser.id;
+                    sid = voiceSessionId;
+                    vcid = state.voiceChannelId;
+                    for (const auto& a : state.availableStreams) {
+                        if (a.streamKey == skey) {
+                            label = a.username;
+                            streamerUid = a.userId;
+                            break;
+                        }
+                    }
+                }
+                if (skey.empty() || vcid.empty() || sid.empty()) {
+                    ipcServer->sendTo(t.clientFd, ipc::makeEventError("Conecta primero a un canal de voz"));
+                } else {
+                    if (streamerUid.empty()) {
+                        const size_t colonPos = skey.rfind(':');
+                        streamerUid = (colonPos != std::string::npos) ? skey.substr(colonPos + 1) : "";
+                    }
+                    if (label.empty()) {
+                        label = streamerUid;
+                    }
+                    if (config.accountType == AccountType::Bot) {
+                        ipcServer->sendTo(t.clientFd, ipc::makeEventError(
+                            "Aviso: Discord requiere account_type=user en config.json para Watch Stream/Go Live"));
+                    }
+                    stream->beginWatch(skey, label, selfUid, sid, streamerUid);
+                    gateway->sendStreamWatch(skey);
+                }
+            } else if (cmd == "start_go_live") {
+                std::string gid, cid, selfUid, sid;
+                {
+                    std::lock_guard<std::mutex> lk(stateMutex);
+                    gid = state.voiceGuildId;
+                    cid = state.voiceChannelId;
+                    selfUid = state.selfUser.id;
+                    sid = voiceSessionId;
+                }
+                if (gid.empty() || cid.empty() || selfUid.empty() || sid.empty()) {
+                    ipcServer->sendTo(t.clientFd, ipc::makeEventError("Conecta primero a un canal de voz"));
+                } else {
+                    if (config.accountType == AccountType::Bot) {
+                        ipcServer->sendTo(t.clientFd, ipc::makeEventError(
+                            "Aviso: Discord bloquea Go Live en cuentas Bot; usa account_type=user en config.json"));
+                    }
+                    const std::string skey = "guild:" + gid + ":" + cid + ":" + selfUid;
+                    stream->beginBroadcast(skey, selfUid, sid);
+                    gateway->sendStreamCreate(gid, cid);
+                }
+            } else if (cmd == "stop_stream") {
+                const std::string activeKey = stream->activeStreamKey();
+                if (!activeKey.empty()) {
+                    gateway->sendStreamDelete(activeKey);
+                }
+                stream->stop();
             } else if (cmd == "set_mute") {
                 const bool muted = t.cmd.value("muted", false);
                 audio->setMuted(muted);
@@ -338,6 +478,7 @@ void DaemonRuntime::runLoop() {
                     config = newCfg;
                     rest->updateConfig(config);
                     voice->updateConfig(config);
+                    stream->updateConfig(config);
                     gateway->stop();
                     gateway->start(wireGatewayCallbacks());
                     std::lock_guard<std::mutex> lk(stateMutex);
@@ -368,6 +509,8 @@ void DaemonRuntime::runLoop() {
 
     PSC_LOG_INFO("DAEMON", "DaemonRuntime stopping...");
     ipcServer->stop();
+    stream->stop();
+    videoServer->stop();
     voice->disconnect();
     gateway->stop();
     if (manageAudio_) {

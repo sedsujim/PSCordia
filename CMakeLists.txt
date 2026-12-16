@@ -19,6 +19,7 @@ set(PSCORDIA_SHARED_SOURCES
 set(PSCORDIA_RUNTIME_SOURCES
     src/daemon/daemon_runtime.cpp
     src/platform/ps4_audio.cpp
+    src/platform/ps4_video_capture.cpp
     src/platform/ps4_random.cpp
     src/discord/auth_profile.cpp
     src/discord/tls_websocket.cpp
@@ -26,7 +27,9 @@ set(PSCORDIA_RUNTIME_SOURCES
     src/discord/gateway_client.cpp
     src/voice/dave_session.cpp
     src/voice/voice_engine.cpp
+    src/voice/stream_engine.cpp
     src/ipc/ipc_server.cpp
+    src/ipc/video_frame_bridge.cpp
 )
 
 set(PSCORDIA_DAEMON_SOURCES
@@ -77,9 +80,13 @@ if(PS4)
         mbedcrypto
         opus
         sodium
+        avcodec
+        swscale
+        avutil
         z
-        SceRandom
+        bz2
     )
+    target_compile_definitions(pscordia_runtime PUBLIC PSCORDIA_ENABLE_VIDEO=1)
     target_link_options(pscordia_runtime INTERFACE "--wrap=sysconf")
 
     if(PSCORDIA_ENABLE_DAVE)
@@ -129,7 +136,7 @@ if(PS4)
         SceSystemService
     )
 
-    set(DAEMON_AUTH_INFO "000000000000000000000000001C004000FF000000000080000000000000000000000000000000000000008000400040000000000000008000000000000000080040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
+    set(DAEMON_AUTH_INFO "010000000010003800000000001C004000FF00000000008000000000000000000000000000000000000000C000400040000000000000008000000000000000F00040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
     add_custom_command(
         OUTPUT "${CMAKE_BINARY_DIR}/pscordiad.self"
         COMMAND ${CMAKE_COMMAND} -E env "OO_PS4_TOOLCHAIN=${OPENORBIS_DIR}"
@@ -137,7 +144,7 @@ if(PS4)
             "-in=${CMAKE_BINARY_DIR}/pscordiad.elf"
             "-out=${CMAKE_BINARY_DIR}/pscordiad.oelf"
             "--eboot" "${CMAKE_BINARY_DIR}/pscordiad.self"
-            "--paid" "0x3800000000000035"
+            "--paid" "0x3800000000000011"
             "--authinfo" "${DAEMON_AUTH_INFO}"
         DEPENDS pscordiad
         VERBATIM

@@ -51,15 +51,37 @@ public:
                           size_t daveLen,
                           std::vector<uint8_t>& outOpus);
 
+    void assignVideoSsrc(uint32_t videoSsrc, int codecId /* 2=VP8, 4=H264 */);
+    bool encryptVideoFrame(uint32_t ssrc,
+                           const uint8_t* videoIn,
+                           size_t videoLen,
+                           std::vector<uint8_t>& outFrame);
+    bool decryptVideoFrame(const std::string& senderUserId,
+                           const uint8_t* daveIn,
+                           size_t daveLen,
+                           std::vector<uint8_t>& outVideo);
+
 private:
     void shutdownLocked();
     void refreshKeyRatchetsLocked();
+    bool encryptMediaFrame(int mediaType,
+                           uint32_t ssrc,
+                           const uint8_t* inData,
+                           size_t inLen,
+                           std::vector<uint8_t>& outFrame);
+    bool decryptMediaFrame(int mediaType,
+                           const std::string& senderUserId,
+                           const uint8_t* daveIn,
+                           size_t daveLen,
+                           std::vector<uint8_t>& outPlain);
 
     mutable std::mutex mutex_;
     std::atomic<bool> active_{false};
     std::atomic<uint16_t> protocolVersion_{0};
     uint64_t channelId_ = 0;
     uint32_t selfSsrc_ = 0;
+    uint32_t selfVideoSsrc_ = 0;
+    int selfVideoCodec_ = 4;
     std::string selfUserId_;
     std::vector<std::string> recognizedUsers_;
 

@@ -24,6 +24,17 @@ const char* voiceStatusLabel(VoiceStatus status) {
     return "Voz inactiva";
 }
 
+const char* streamStatusLabel(StreamStatus status) {
+    switch (status) {
+        case StreamStatus::Idle:         return "Stream inactivo";
+        case StreamStatus::Connecting:   return "Conectando stream...";
+        case StreamStatus::Watching:     return "Viendo stream";
+        case StreamStatus::Broadcasting: return "Go Live activo";
+        case StreamStatus::Error:        return "Error de stream";
+    }
+    return "Stream inactivo";
+}
+
 nlohmann::json toJson(const UserSelf& u) {
     return {
         {"id", u.id},
@@ -110,6 +121,26 @@ VoiceSpeaker voiceSpeakerFromJson(const nlohmann::json& j) {
     s.displayName = j.value("display_name", "");
     s.ssrc = j.value("ssrc", static_cast<uint32_t>(0));
     s.speaking = j.value("speaking", false);
+    return s;
+}
+
+nlohmann::json toJson(const ActiveStream& s) {
+    return {
+        {"stream_key", s.streamKey},
+        {"guild_id", s.guildId},
+        {"channel_id", s.channelId},
+        {"user_id", s.userId},
+        {"username", s.username}
+    };
+}
+
+ActiveStream activeStreamFromJson(const nlohmann::json& j) {
+    ActiveStream s;
+    s.streamKey = j.value("stream_key", "");
+    s.guildId = j.value("guild_id", "");
+    s.channelId = j.value("channel_id", "");
+    s.userId = j.value("user_id", "");
+    s.username = j.value("username", "");
     return s;
 }
 

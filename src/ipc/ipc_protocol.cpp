@@ -39,6 +39,18 @@ nlohmann::json makeCmdGetLogs() {
     return {{"cmd", "get_logs"}};
 }
 
+nlohmann::json makeCmdWatchStream(const std::string& streamKey) {
+    return {{"cmd", "watch_stream"}, {"stream_key", streamKey}};
+}
+
+nlohmann::json makeCmdStartGoLive() {
+    return {{"cmd", "start_go_live"}};
+}
+
+nlohmann::json makeCmdStopStream() {
+    return {{"cmd", "stop_stream"}};
+}
+
 nlohmann::json makeEventStateSnapshot(const DaemonStateSnapshot& s) {
     nlohmann::json j = {
         {"event", "state_snapshot"},
@@ -60,13 +72,18 @@ nlohmann::json makeEventStateSnapshot(const DaemonStateSnapshot& s) {
         {"channels", nlohmann::json::array()},
         {"messages", nlohmann::json::array()},
         {"speakers", nlohmann::json::array()},
-        {"logs", s.recentLogs}
+        {"logs", s.recentLogs},
+        {"stream_status", static_cast<int>(s.streamStatus)},
+        {"active_stream_key", s.activeStreamKey},
+        {"active_stream_label", s.activeStreamLabel},
+        {"available_streams", nlohmann::json::array()}
     };
 
     for (const auto& g : s.guilds) j["guilds"].push_back(toJson(g));
     for (const auto& c : s.channels) j["channels"].push_back(toJson(c));
     for (const auto& m : s.messages) j["messages"].push_back(toJson(m));
     for (const auto& sp : s.speakers) j["speakers"].push_back(toJson(sp));
+    for (const auto& st : s.availableStreams) j["available_streams"].push_back(toJson(st));
     return j;
 }
 
@@ -138,6 +155,25 @@ nlohmann::json makeEventLogs(const std::vector<std::string>& lines) {
     return {{"event", "logs"}, {"logs", lines}};
 }
 
+nlohmann::json makeEventStreamStatus(StreamStatus status,
+                                     const std::string& streamKey,
+                                     const std::string& label) {
+    return {
+        {"event", "stream_status"},
+        {"status", static_cast<int>(status)},
+        {"stream_key", streamKey},
+        {"label", label}
+    };
+}
+
+nlohmann::json makeEventActiveStreams(const std::vector<ActiveStream>& streams) {
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& st : streams) {
+        arr.push_back(toJson(st));
+    }
+    return {{"event", "active_streams"}, {"streams", arr}};
+}
+
 nlohmann::json makeEventError(const std::string& message) {
     return {{"event", "error"}, {"message", message}};
 }
@@ -177,6 +213,14 @@ DaemonStateSnapshot parseStateSnapshot(const nlohmann::json& j) {
     if (j.contains("logs") && j["logs"].is_array()) {
         for (const auto& item : j["logs"]) {
             if (item.is_string()) s.recentLogs.push_back(item.get<std::string>());
+        }
+    }
+    s.streamStatus = static_cast<StreamStatus>(j.value("stream_status", 0));
+    s.activeStreamKey = j.value("active_stream_key", "");
+    s.activeStreamLabel = j.value("active_stream_label", "");
+    if (j.contains("available_streams") && j["available_streams"].is_array()) {
+        for (const auto& item : j["available_streams"]) {
+            s.availableStreams.push_back(activeStreamFromJson(item));
         }
     }
     return s;

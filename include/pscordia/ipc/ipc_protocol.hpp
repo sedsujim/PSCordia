@@ -34,6 +34,11 @@ struct DaemonStateSnapshot {
     std::vector<Message> messages;
     std::vector<VoiceSpeaker> speakers;
     std::vector<std::string> recentLogs;
+
+    StreamStatus streamStatus = StreamStatus::Idle;
+    std::string activeStreamKey;
+    std::string activeStreamLabel;
+    std::vector<ActiveStream> availableStreams;
 };
 
 namespace ipc {
@@ -47,6 +52,9 @@ nlohmann::json makeCmdLeaveVoice();
 nlohmann::json makeCmdSetMute(bool muted);
 nlohmann::json makeCmdReloadConfig();
 nlohmann::json makeCmdGetLogs();
+nlohmann::json makeCmdWatchStream(const std::string& streamKey);
+nlohmann::json makeCmdStartGoLive();
+nlohmann::json makeCmdStopStream();
 
 nlohmann::json makeEventStateSnapshot(const DaemonStateSnapshot& s);
 nlohmann::json makeEventGatewayStatus(ConnectionStatus status, const UserSelf* selfUser = nullptr);
@@ -62,6 +70,10 @@ nlohmann::json makeEventVoiceStatus(VoiceStatus status,
                                     bool daveActive);
 nlohmann::json makeEventVoiceSpeakers(const std::vector<VoiceSpeaker>& speakers, float micRms);
 nlohmann::json makeEventLogs(const std::vector<std::string>& lines);
+nlohmann::json makeEventStreamStatus(StreamStatus status,
+                                     const std::string& streamKey,
+                                     const std::string& label);
+nlohmann::json makeEventActiveStreams(const std::vector<ActiveStream>& streams);
 nlohmann::json makeEventError(const std::string& message);
 
 DaemonStateSnapshot parseStateSnapshot(const nlohmann::json& j);

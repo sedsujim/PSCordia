@@ -18,7 +18,9 @@ enum class PadButton : uint32_t {
     R1       = 1u << 9,
     Options  = 1u << 10,
     L3       = 1u << 11,
-    R3       = 1u << 12
+    R3       = 1u << 12,
+    L2       = 1u << 13,
+    R2       = 1u << 14
 };
 
 inline uint32_t operator|(PadButton a, PadButton b) {

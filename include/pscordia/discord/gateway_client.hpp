@@ -26,6 +26,17 @@ struct GatewayCallbacks {
     std::function<void(const std::string& guildId,
                        const std::string& endpoint,
                        const std::string& token)> onVoiceServerUpdate;
+    std::function<void(const std::string& guildId,
+                       const std::string& channelId,
+                       const std::string& userId,
+                       const std::string& username,
+                       bool selfStream)> onPeerVoiceStateUpdate;
+    std::function<void(const std::string& streamKey,
+                       const std::string& rtcServerId)> onStreamCreate;
+    std::function<void(const std::string& streamKey,
+                       const std::string& endpoint,
+                       const std::string& token)> onStreamServerUpdate;
+    std::function<void(const std::string& streamKey)> onStreamDelete;
     std::function<void(const std::string&)> onError;
 };
 
@@ -44,6 +55,10 @@ public:
                               const std::string& channelId,
                               bool selfMute,
                               bool selfDeaf);
+    void sendStreamCreate(const std::string& guildId, const std::string& channelId);
+    void sendStreamDelete(const std::string& streamKey);
+    void sendStreamWatch(const std::string& streamKey);
+    void sendStreamSetPaused(const std::string& streamKey, bool paused);
 
 private:
     void runLoop();

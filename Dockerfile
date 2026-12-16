@@ -34,6 +34,7 @@ RUN pacman-key --init && pacman-key --populate archlinux && \
       ps4-openorbis-mbedtls \
       ps4-openorbis-libopus \
       ps4-openorbis-libsodium \
+      ps4-openorbis-ffmpeg \
       ps4-openorbis-zlib && \
     pacman -Scc --noconfirm && \
     rm -rf /var/cache/pacman/pkg/*

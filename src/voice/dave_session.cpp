@@ -111,6 +111,9 @@ bool DaveSession::init(uint16_t protocolVersion,
     }
     encryptor_ = enc;
     daveEncryptorAssignSsrcToCodec(enc, selfSsrc_, DAVE_CODEC_OPUS);
+    if (selfVideoSsrc_ != 0) {
+        daveEncryptorAssignSsrcToCodec(enc, selfVideoSsrc_, static_cast<DAVECodec>(selfVideoCodec_));
+    }
     daveEncryptorSetPassthroughMode(enc, false);
 
     active_.store(true, std::memory_order_relaxed);
@@ -367,30 +370,64 @@ void DaveSession::refreshKeyRatchetsLocked() {
 #endif
 }
 
+void DaveSession::assignVideoSsrc(uint32_t videoSsrc, int codecId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    selfVideoSsrc_ = videoSsrc;
+    selfVideoCodec_ = codecId;
+#if PSCORDIA_ENABLE_DAVE
+    if (encryptor_ && videoSsrc != 0) {
+        daveEncryptorAssignSsrcToCodec(
+            static_cast<DAVEEncryptorHandle>(encryptor_),
+            videoSsrc,
+            static_cast<DAVECodec>(codecId));
+    }
+#else
+    (void)videoSsrc;
+    (void)codecId;
+#endif
+}
+
 bool DaveSession::encryptOpusFrame(uint32_t ssrc,
                                    const uint8_t* opusIn,
                                    size_t opusLen,
                                    std::vector<uint8_t>& outFrame) {
+    return encryptMediaFrame(0 /* DAVE_MEDIA_TYPE_AUDIO */, ssrc, opusIn, opusLen, outFrame);
+}
+
+bool DaveSession::encryptVideoFrame(uint32_t ssrc,
+                                    const uint8_t* videoIn,
+                                    size_t videoLen,
+                                    std::vector<uint8_t>& outFrame) {
+    return encryptMediaFrame(1 /* DAVE_MEDIA_TYPE_VIDEO */, ssrc, videoIn, videoLen, outFrame);
+}
+
+bool DaveSession::encryptMediaFrame(int mediaType,
+                                    uint32_t ssrc,
+                                    const uint8_t* inData,
+                                    size_t inLen,
+                                    std::vector<uint8_t>& outFrame) {
     std::lock_guard<std::mutex> lock(mutex_);
 #if PSCORDIA_ENABLE_DAVE
     if (!active_.load(std::memory_order_relaxed) || !encryptor_) {
-        outFrame.assign(opusIn, opusIn + opusLen);
+        outFrame.assign(inData, inData + inLen);
         return true;
     }
     auto enc = static_cast<DAVEEncryptorHandle>(encryptor_);
-    const size_t maxOut = daveEncryptorGetMaxCiphertextByteSize(enc, DAVE_MEDIA_TYPE_AUDIO, opusLen);
+    const DAVEMediaType mt = (mediaType == 1) ? DAVE_MEDIA_TYPE_VIDEO : DAVE_MEDIA_TYPE_AUDIO;
+    const size_t maxOut = daveEncryptorGetMaxCiphertextByteSize(enc, mt, inLen);
     outFrame.resize(maxOut);
     size_t written = 0;
     const DAVEEncryptorResultCode rc = daveEncryptorEncrypt(
-        enc, DAVE_MEDIA_TYPE_AUDIO, ssrc, opusIn, opusLen, outFrame.data(), outFrame.size(), &written);
+        enc, mt, ssrc, inData, inLen, outFrame.data(), outFrame.size(), &written);
     if (rc == DAVE_ENCRYPTOR_RESULT_CODE_SUCCESS) {
         outFrame.resize(written);
         return true;
     }
     return false;
 #else
+    (void)mediaType;
     (void)ssrc;
-    outFrame.assign(opusIn, opusIn + opusLen);
+    outFrame.assign(inData, inData + inLen);
     return true;
 #endif
 }
@@ -399,24 +436,40 @@ bool DaveSession::decryptOpusFrame(const std::string& senderUserId,
                                    const uint8_t* daveIn,
                                    size_t daveLen,
                                    std::vector<uint8_t>& outOpus) {
+    return decryptMediaFrame(0 /* DAVE_MEDIA_TYPE_AUDIO */, senderUserId, daveIn, daveLen, outOpus);
+}
+
+bool DaveSession::decryptVideoFrame(const std::string& senderUserId,
+                                    const uint8_t* daveIn,
+                                    size_t daveLen,
+                                    std::vector<uint8_t>& outVideo) {
+    return decryptMediaFrame(1 /* DAVE_MEDIA_TYPE_VIDEO */, senderUserId, daveIn, daveLen, outVideo);
+}
+
+bool DaveSession::decryptMediaFrame(int mediaType,
+                                    const std::string& senderUserId,
+                                    const uint8_t* daveIn,
+                                    size_t daveLen,
+                                    std::vector<uint8_t>& outPlain) {
     std::lock_guard<std::mutex> lock(mutex_);
 #if PSCORDIA_ENABLE_DAVE
     if (!active_.load(std::memory_order_relaxed)) {
-        outOpus.assign(daveIn, daveIn + daveLen);
+        outPlain.assign(daveIn, daveIn + daveLen);
         return true;
     }
 
+    const DAVEMediaType mt = (mediaType == 1) ? DAVE_MEDIA_TYPE_VIDEO : DAVE_MEDIA_TYPE_AUDIO;
     auto tryDecryptWith = [&](DAVEDecryptorHandle dec) -> bool {
         if (!dec) {
             return false;
         }
-        const size_t maxPlain = daveDecryptorGetMaxPlaintextByteSize(dec, DAVE_MEDIA_TYPE_AUDIO, daveLen);
-        outOpus.resize(maxPlain);
+        const size_t maxPlain = daveDecryptorGetMaxPlaintextByteSize(dec, mt, daveLen);
+        outPlain.resize(maxPlain);
         size_t written = 0;
         const DAVEDecryptorResultCode rc = daveDecryptorDecrypt(
-            dec, DAVE_MEDIA_TYPE_AUDIO, daveIn, daveLen, outOpus.data(), outOpus.size(), &written);
+            dec, mt, daveIn, daveLen, outPlain.data(), outPlain.size(), &written);
         if (rc == DAVE_DECRYPTOR_RESULT_CODE_SUCCESS) {
-            outOpus.resize(written);
+            outPlain.resize(written);
             return true;
         }
         return false;
@@ -448,8 +501,9 @@ bool DaveSession::decryptOpusFrame(const std::string& senderUserId,
     }
     return false;
 #else
+    (void)mediaType;
     (void)senderUserId;
-    outOpus.assign(daveIn, daveIn + daveLen);
+    outPlain.assign(daveIn, daveIn + daveLen);
     return true;
 #endif
 }

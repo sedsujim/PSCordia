@@ -23,6 +23,14 @@ enum class VoiceStatus : int {
     Error = 4
 };
 
+enum class StreamStatus : int {
+    Idle = 0,
+    Connecting = 1,
+    Watching = 2,
+    Broadcasting = 3,
+    Error = 4
+};
+
 enum class ChannelType : int {
     GuildText = 0,
     DM = 1,
@@ -82,8 +90,17 @@ struct VoiceSpeaker {
     bool speaking = false;
 };
 
+struct ActiveStream {
+    std::string streamKey;
+    std::string guildId;
+    std::string channelId;
+    std::string userId;
+    std::string username;
+};
+
 const char* connectionStatusLabel(ConnectionStatus status);
 const char* voiceStatusLabel(VoiceStatus status);
+const char* streamStatusLabel(StreamStatus status);
 
 nlohmann::json toJson(const UserSelf& u);
 UserSelf userSelfFromJson(const nlohmann::json& j);
@@ -99,5 +116,8 @@ Message messageFromJson(const nlohmann::json& j);
 
 nlohmann::json toJson(const VoiceSpeaker& s);
 VoiceSpeaker voiceSpeakerFromJson(const nlohmann::json& j);
+
+nlohmann::json toJson(const ActiveStream& s);
+ActiveStream activeStreamFromJson(const nlohmann::json& j);
 
 }  // namespace pscordia

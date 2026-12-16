@@ -16,8 +16,9 @@
 #include <orbis/Sysmodule.h>
 #include <unistd.h>
 extern "C" {
-// No incluir <orbis/Random.h> porque declara `void sceRandomGetRandomNumber();` sin argumentos.
-int32_t sceRandomGetRandomNumber(void* buf, size_t size);
+// Carga dinámica en runtime para evitar DT_NEEDED hacia libSceRandom.so en daemons del sistema (gdd).
+int32_t sceKernelLoadStartModule(const char* name, size_t args, const void* argp, uint32_t flags, void* opt, int32_t* res);
+int32_t sceKernelDlsym(int32_t handle, const char* symbol, void** addrp);
 long __real_sysconf(int name);
 long __wrap_sysconf(int name) {
     if (name == _SC_PAGESIZE || name == _SC_PAGE_SIZE) {
@@ -35,7 +36,10 @@ namespace {
 constexpr size_t kSceRandomMaxChunk = 64;
 std::once_flag gCryptoInitFlag;
 std::atomic<uint64_t> gFallbackSeq{0x9E3779B97F4A7C15ULL};
-std::atomic<bool> gSceRandomLoaded{false};
+#ifdef __PS4__
+using SceRandomFn = int32_t (*)(void*, size_t);
+std::atomic<SceRandomFn> gSceRandomFn{nullptr};
+#endif
 
 void sodiumMisuseCallback() {
     PSC_LOG_ERROR("CRYPTO", "libsodium triggered sodium_misuse()!");
@@ -85,10 +89,11 @@ void fillRandomBytes(void* buf, size_t len) {
     size_t offset = 0;
 
 #ifdef __PS4__
-    if (gSceRandomLoaded.load(std::memory_order_acquire)) {
+    const SceRandomFn rndFn = gSceRandomFn.load(std::memory_order_acquire);
+    if (rndFn) {
         while (offset < len) {
             const size_t chunk = (len - offset) > kSceRandomMaxChunk ? kSceRandomMaxChunk : (len - offset);
-            if (sceRandomGetRandomNumber(dst + offset, chunk) != 0) {
+            if (rndFn(dst + offset, chunk) != 0) {
                 break;
             }
             offset += chunk;
@@ -123,11 +128,14 @@ void initPs4Crypto() {
         PSC_LOG_INFO("CRYPTO", "initPs4Crypto() enter");
 #ifdef __PS4__
         const int32_t modRc = sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM);
-        if (modRc >= 0) {
-            gSceRandomLoaded.store(true, std::memory_order_release);
-            PSC_LOG_INFO("CRYPTO", "ORBIS_SYSMODULE_RANDOM loaded rc=" + std::to_string(modRc));
+        const int32_t rndHandle = sceKernelLoadStartModule("/system/common/lib/libSceRandom.sprx", 0, nullptr, 0, nullptr, nullptr);
+        void* sym = nullptr;
+        if (rndHandle >= 0 && sceKernelDlsym(rndHandle, "sceRandomGetRandomNumber", &sym) == 0 && sym) {
+            gSceRandomFn.store(reinterpret_cast<SceRandomFn>(sym), std::memory_order_release);
+            PSC_LOG_INFO("CRYPTO", "libSceRandom loaded dynamically (sysmod=" + std::to_string(modRc) + ")");
         } else {
-            PSC_LOG_WARN("CRYPTO", "sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM) failed rc=" + std::to_string(modRc) + "; fallback PRNG enabled");
+            PSC_LOG_WARN("CRYPTO", "libSceRandom dynamic load unavailable (sysmod=" + std::to_string(modRc) +
+                         ", h=" + std::to_string(rndHandle) + "); fallback PRNG enabled");
         }
         uint8_t probe[16]{};
         fillRandomBytes(probe, sizeof(probe));

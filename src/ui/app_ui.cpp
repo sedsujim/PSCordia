@@ -81,6 +81,12 @@ bool AppUi::init(const std::string& fontPath, const std::string& logoBmpPath) {
 }
 
 void AppUi::shutdown() {
+    if (videoTex_) {
+        SDL_DestroyTexture(videoTex_);
+        videoTex_ = nullptr;
+        videoTexW_ = 0;
+        videoTexH_ = 0;
+    }
     if (logoTex_) {
         SDL_DestroyTexture(logoTex_);
         logoTex_ = nullptr;
@@ -140,12 +146,65 @@ void AppUi::drawText(const std::string& text, int x, int y, SDL_Color color, TTF
     SDL_FreeSurface(surf);
 }
 
+void AppUi::updateVideoFrame(const Yuv420Frame& frame) {
+    if (!renderer_ || frame.width == 0 || frame.height == 0) {
+        return;
+    }
+    const int w = static_cast<int>(frame.width);
+    const int h = static_cast<int>(frame.height);
+    if (!videoTex_ || videoTexW_ != w || videoTexH_ != h) {
+        if (videoTex_) {
+            SDL_DestroyTexture(videoTex_);
+            videoTex_ = nullptr;
+        }
+        videoTex_ = SDL_CreateTexture(
+            renderer_,
+            SDL_PIXELFORMAT_IYUV,
+            SDL_TEXTUREACCESS_STREAMING,
+            w,
+            h);
+        videoTexW_ = w;
+        videoTexH_ = h;
+    }
+    if (videoTex_) {
+        SDL_UpdateYUVTexture(
+            videoTex_,
+            nullptr,
+            frame.y.data(), w,
+            frame.u.data(), w / 2,
+            frame.v.data(), w / 2);
+    }
+}
+
 void AppUi::render(const UiViewState& state) {
     if (!renderer_) {
         return;
     }
 
     const auto& snap = state.snapshot;
+
+    if (state.watchingVideo && videoTex_ && videoTexW_ > 0 && videoTexH_ > 0) {
+        SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
+        SDL_RenderClear(renderer_);
+
+        const float scaleX = static_cast<float>(kWidth) / static_cast<float>(videoTexW_);
+        const float scaleY = static_cast<float>(kHeight) / static_cast<float>(videoTexH_);
+        const float scale = std::min(scaleX, scaleY);
+        const int dstW = static_cast<int>(static_cast<float>(videoTexW_) * scale);
+        const int dstH = static_cast<int>(static_cast<float>(videoTexH_) * scale);
+        SDL_Rect dst { (kWidth - dstW) / 2, (kHeight - dstH) / 2, dstW, dstH };
+        SDL_RenderCopy(renderer_, videoTex_, nullptr, &dst);
+
+        SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+        drawRect(0, 0, kWidth, 56, SDL_Color{15, 16, 20, 200});
+        const std::string hud = "VIENDO STREAM: " +
+            (snap.activeStreamLabel.empty() ? std::string("Amigo") : snap.activeStreamLabel) +
+            " (" + std::to_string(state.videoW) + "x" + std::to_string(state.videoH) +
+            ")   |   [Cuadrado] Cerrar   |   [Triangulo] Mute";
+        drawText(hud, 28, 16, kColText, fontRegular_);
+        SDL_RenderPresent(renderer_);
+        return;
+    }
 
     SDL_SetRenderDrawColor(renderer_, kColChat.r, kColChat.g, kColChat.b, 255);
     SDL_RenderClear(renderer_);
@@ -173,8 +232,8 @@ void AppUi::render(const UiViewState& state) {
         drawText("Usuario: @" + who, 760, 16, kColMuted, fontSmall_);
     }
 
-    drawText("[L1/R1] Panel   [X] Seleccionar/Escribir   [Triangulo] Mute   [Circulo] Salir Voz   [OPTIONS] Logs",
-             1040, 24, kColMuted, fontSmall_);
+    drawText("[L1/R1] Panel  [X] Sel/Esc  [Tri] Mute  [Cuad] Ver Stream  [R2] Go Live  [Circ] Salir Voz  [OPT] Logs",
+             910, 24, kColMuted, fontSmall_);
 
     // 2. Columnas principales (y = 72..1080)
     constexpr int kTop = 72;
@@ -261,7 +320,17 @@ void AppUi::render(const UiViewState& state) {
         }
     }
     if (spkCount == 0) spkLine += "-";
-    drawText(spkLine, kRailW + 24, kVoiceBoxY + 142, kColMuted, fontSmall_, kChanW - 48);
+    drawText(spkLine, kRailW + 24, kVoiceBoxY + 136, kColMuted, fontSmall_, kChanW - 48);
+
+    if (snap.streamStatus == StreamStatus::Broadcasting) {
+        drawText("GO LIVE: EN VIVO 720p [R2 parar]", kRailW + 24, kVoiceBoxY + 160, kColRed, fontSmall_, kChanW - 48);
+    } else if (snap.streamStatus == StreamStatus::Connecting || snap.streamStatus == StreamStatus::Watching) {
+        drawText(std::string(streamStatusLabel(snap.streamStatus)) + " [Cuadrado]", kRailW + 24, kVoiceBoxY + 160, kColBlurple, fontSmall_, kChanW - 48);
+    } else if (!snap.availableStreams.empty()) {
+        drawText("Stream: @" + snap.availableStreams[0].username + " [Cuadrado ver]", kRailW + 24, kVoiceBoxY + 160, kColGreen, fontSmall_, kChanW - 48);
+    } else if (snap.voiceStatus == VoiceStatus::Connected) {
+        drawText("Transmitir juego: [R2] Go Live", kRailW + 24, kVoiceBoxY + 160, kColMuted, fontSmall_, kChanW - 48);
+    }
 
     // Área de Chat
     if (state.activePane == UiPane::Messages) {

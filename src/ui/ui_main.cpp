@@ -3,6 +3,7 @@
 #include "pscordia/daemon/daemon_runtime.hpp"
 #include "pscordia/ipc/ipc_client.hpp"
 #include "pscordia/ipc/ipc_protocol.hpp"
+#include "pscordia/ipc/video_frame_bridge.hpp"
 #include "pscordia/platform/ps4_ime.hpp"
 #include "pscordia/platform/ps4_pad.hpp"
 #include "pscordia/platform/ps4_system.hpp"
@@ -92,6 +93,9 @@ int main(int /*argc*/, char* /*argv*/[]) {
 
     IpcClient ipcClient;
     ipcClient.setPort(localCfg.ipcPort);
+
+    VideoFrameClient videoClient;
+    videoClient.setPort(kDefaultVideoPort);
 
     DaemonRuntime embeddedDaemon;
     const uint64_t uiStartMs = SDL_GetTicks64();
@@ -195,9 +199,34 @@ int main(int /*argc*/, char* /*argv*/[]) {
                         if (l.is_string()) view.snapshot.recentLogs.push_back(l.get<std::string>());
                     }
                 }
+            } else if (evName == "stream_status") {
+                view.snapshot.streamStatus = static_cast<StreamStatus>(ipcEv.value("status", 0));
+                view.snapshot.activeStreamKey = ipcEv.value("stream_key", "");
+                view.snapshot.activeStreamLabel = ipcEv.value("label", "");
+            } else if (evName == "active_streams") {
+                view.snapshot.availableStreams.clear();
+                if (ipcEv.contains("streams") && ipcEv["streams"].is_array()) {
+                    for (const auto& item : ipcEv["streams"]) {
+                        view.snapshot.availableStreams.push_back(activeStreamFromJson(item));
+                    }
+                }
             } else if (evName == "error") {
                 view.bannerError = ipcEv.value("message", "Error del daemon");
             }
+        }
+
+        const bool shouldReceiveVideo = (view.snapshot.streamStatus == StreamStatus::Watching);
+        videoClient.setActive(shouldReceiveVideo);
+        if (shouldReceiveVideo) {
+            Yuv420Frame vidFrame;
+            if (videoClient.takeLatestFrame(vidFrame)) {
+                ui.updateVideoFrame(vidFrame);
+                view.watchingVideo = true;
+                view.videoW = vidFrame.width;
+                view.videoH = vidFrame.height;
+            }
+        } else {
+            view.watchingVideo = false;
         }
 
         // Procesar teclado virtual PS4 si está abierto
@@ -228,6 +257,27 @@ int main(int /*argc*/, char* /*argv*/[]) {
 
             if (pad.justPressed(PadButton::Triangle) && view.daemonConnected) {
                 ipcClient.sendCommand(ipc::makeCmdSetMute(!view.snapshot.micMuted));
+            }
+
+            if (pad.justPressed(PadButton::Square) && view.daemonConnected) {
+                if (view.snapshot.streamStatus == StreamStatus::Watching ||
+                    view.snapshot.streamStatus == StreamStatus::Connecting) {
+                    ipcClient.sendCommand(ipc::makeCmdStopStream());
+                } else if (!view.snapshot.availableStreams.empty()) {
+                    ipcClient.sendCommand(ipc::makeCmdWatchStream(view.snapshot.availableStreams[0].streamKey));
+                } else {
+                    view.bannerError = "No hay streams activos en este canal de voz";
+                }
+            }
+
+            if (pad.justPressed(PadButton::R2) && view.daemonConnected) {
+                if (view.snapshot.streamStatus == StreamStatus::Broadcasting) {
+                    ipcClient.sendCommand(ipc::makeCmdStopStream());
+                } else if (view.snapshot.voiceStatus == VoiceStatus::Connected) {
+                    ipcClient.sendCommand(ipc::makeCmdStartGoLive());
+                } else {
+                    view.bannerError = "Conecta a un canal de voz antes de usar Go Live";
+                }
             }
 
             if (pad.justPressed(PadButton::Circle)) {
@@ -298,6 +348,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
     }
 
     // Al cerrar la UI, solo desconectamos el socket local; si hay daemon externo, la llamada sigue activa.
+    videoClient.setActive(false);
     ipcClient.disconnect();
     embeddedDaemon.stop();
     ui.shutdown();

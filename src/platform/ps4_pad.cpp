@@ -82,6 +82,8 @@ void Ps4Pad::update() {
     if (b & ORBIS_PAD_BUTTON_OPTIONS)  currentMask_ |= static_cast<uint32_t>(PadButton::Options);
     if (b & ORBIS_PAD_BUTTON_L3)       currentMask_ |= static_cast<uint32_t>(PadButton::L3);
     if (b & ORBIS_PAD_BUTTON_R3)       currentMask_ |= static_cast<uint32_t>(PadButton::R3);
+    if (b & ORBIS_PAD_BUTTON_L2)       currentMask_ |= static_cast<uint32_t>(PadButton::L2);
+    if (b & ORBIS_PAD_BUTTON_R2)       currentMask_ |= static_cast<uint32_t>(PadButton::R2);
 #endif
 }
 

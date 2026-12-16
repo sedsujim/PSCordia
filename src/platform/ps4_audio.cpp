@@ -225,8 +225,8 @@ void Ps4Audio::playbackLoop() {
 
     while (running_.load(std::memory_order_relaxed)) {
         constexpr size_t stereoCount = static_cast<size_t>(kHwGrainSamples) * 2;
-        constexpr size_t kMaxPlayBacklog = static_cast<size_t>(kOpusFrameSamples) * 2u * 4u;
-        constexpr size_t kTargetPlayBacklog = static_cast<size_t>(kOpusFrameSamples) * 2u * 2u;
+        constexpr size_t kMaxPlayBacklog = static_cast<size_t>(kOpusFrameSamples) * 2u * 7u;
+        constexpr size_t kTargetPlayBacklog = static_cast<size_t>(kOpusFrameSamples) * 2u * 3u;
         const size_t avail = playbackRing_->availableRead();
         if (avail > kMaxPlayBacklog) {
             playbackRing_->discard(avail - kTargetPlayBacklog);

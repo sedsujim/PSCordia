@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pscordia/ipc/ipc_protocol.hpp"
+#include "pscordia/ipc/video_frame_bridge.hpp"
 
 #include <SDL.h>
 #include <SDL_ttf.h>
@@ -22,6 +23,9 @@ struct UiViewState {
     int selectedChannelIdx = 0;
     int messageScrollOffset = 0;
     bool showLogOverlay = false;
+    bool watchingVideo = false;
+    uint32_t videoW = 0;
+    uint32_t videoH = 0;
     std::string bannerError;
 };
 
@@ -39,6 +43,7 @@ public:
     bool init(const std::string& fontPath, const std::string& logoBmpPath);
     void shutdown();
 
+    void updateVideoFrame(const Yuv420Frame& frame);
     void render(const UiViewState& state);
 
 private:
@@ -52,6 +57,9 @@ private:
     TTF_Font* fontRegular_ = nullptr;
     TTF_Font* fontTitle_ = nullptr;
     SDL_Texture* logoTex_ = nullptr;
+    SDL_Texture* videoTex_ = nullptr;
+    int videoTexW_ = 0;
+    int videoTexH_ = 0;
 };
 
 }  // namespace pscordia

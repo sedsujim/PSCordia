@@ -777,8 +777,8 @@ void VoiceEngine::receiveAndDecodeUdp() {
             }
         }
 
-        constexpr size_t kJitterTargetFrames = 2;  // 40 ms pre-buffer
-        constexpr size_t kJitterMaxFrames = 5;     // 100 ms max cap
+        constexpr size_t kJitterTargetFrames = 3;  // 60 ms pre-buffer
+        constexpr size_t kJitterMaxFrames = 7;     // 140 ms max cap
         if (st.hasLastSeq && seqDiff == 2 && st.frames.size() < kJitterMaxFrames) {
             std::array<int16_t, Ps4Audio::kOpusFrameSamples * 2> fecPcm {};
             const int fecSamples = opus_decode(
