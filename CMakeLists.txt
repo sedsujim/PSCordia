@@ -80,7 +80,7 @@ if(PS4)
         z
         SceRandom
     )
-    target_link_options(pscordia_runtime INTERFACE "-Wl,--wrap=sysconf")
+    target_link_options(pscordia_runtime INTERFACE "--wrap=sysconf")
 
     if(PSCORDIA_ENABLE_DAVE)
         find_package(OpenSSL REQUIRED)
