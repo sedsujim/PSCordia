@@ -419,82 +419,99 @@ std::string scanRunningTitleIdFromSandbox() {
 #endif
 
 #ifdef __PS4__
+std::string extractTitleIdFromAppInfo(const uint8_t* buf, size_t len) {
+    if (!buf || len < 26) {
+        return "";
+    }
+    auto tryAt = [&](size_t off) -> std::string {
+        if (off + 10 > len || buf[off + 9] != '\0') {
+            return "";
+        }
+        std::string candidate(reinterpret_cast<const char*>(buf + off), 9);
+        return isValidTitleIdFormat(candidate) ? candidate : std::string();
+    };
+
+    if (std::string tid = tryAt(0x10); !tid.empty()) {
+        return tid;
+    }
+    if (std::string tid = tryAt(0x14); !tid.empty()) {
+        return tid;
+    }
+    for (size_t off = 0x04; off + 10 <= len; ++off) {
+        if (std::string tid = tryAt(off); !tid.empty()) {
+            return tid;
+        }
+    }
+    return "";
+}
+
 struct DynamicPresenceApi {
     using GetBigAppFn = int32_t (*)(void);
-    using LncInitFn = int32_t (*)(void);
-    using LncGetTitleIdFn = int32_t (*)(int32_t appId, char* outTitleId);
+    using GetAppInfoFn = int32_t (*)(int32_t pid, void* info);
 
     GetBigAppFn getBigApp = nullptr;
-    LncInitFn lncInit = nullptr;
-    LncGetTitleIdFn lncGetTitleId = nullptr;
-    bool lncInitialized = false;
+    GetAppInfoFn getAppInfo = nullptr;
     bool attempted = false;
 
     void resolve() {
-        if (attempted && getBigApp && lncGetTitleId) {
+        if (attempted && getBigApp && getAppInfo) {
             return;
         }
         attempted = true;
 
-        int32_t sysMod = static_cast<int32_t>(
-            sceKernelLoadStartModule("/system/common/lib/libSceSystemService.sprx", 0, nullptr, 0, nullptr, nullptr));
-        if (sysMod < 0) {
-            sysMod = static_cast<int32_t>(
-                sceKernelLoadStartModule("libSceSystemService.sprx", 0, nullptr, 0, nullptr, nullptr));
-        }
-
-        if (sysMod >= 0) {
-            if (!getBigApp) {
+        if (!getBigApp) {
+            int32_t sysMod = static_cast<int32_t>(
+                sceKernelLoadStartModule("/system/common/lib/libSceSystemService.sprx", 0, nullptr, 0, nullptr, nullptr));
+            if (sysMod < 0) {
+                sysMod = static_cast<int32_t>(
+                    sceKernelLoadStartModule("libSceSystemService.sprx", 0, nullptr, 0, nullptr, nullptr));
+            }
+            if (sysMod >= 0) {
                 void* p = nullptr;
                 sceKernelDlsym(sysMod, "sceSystemServiceGetAppIdOfBigApp", &p);
-                if (!p) {
-                    sceKernelDlsym(sysMod, "sceLncUtilGetAppIdOfRunningBigApp", &p);
-                }
                 getBigApp = reinterpret_cast<GetBigAppFn>(p);
             }
-            if (!lncInit) {
-                void* pInit = nullptr;
-                sceKernelDlsym(sysMod, "sceLncUtilInitialize", &pInit);
-                lncInit = reinterpret_cast<LncInitFn>(pInit);
-            }
-            if (!lncGetTitleId) {
-                void* pTitle = nullptr;
-                sceKernelDlsym(sysMod, "sceLncUtilGetAppTitleId", &pTitle);
-                if (!pTitle) {
-                    sceKernelDlsym(sysMod, "sceSystemServiceGetAppTitleId", &pTitle);
+        }
+
+        const char* appInfoSrc = "none";
+        if (!getAppInfo) {
+            static constexpr int32_t kKnownHandles[] = {0x2001, 1, 2};
+            for (int32_t h : kKnownHandles) {
+                void* p = nullptr;
+                if (sceKernelDlsym(h, "sceKernelGetAppInfo", &p) >= 0 && p) {
+                    getAppInfo = reinterpret_cast<GetAppInfoFn>(p);
+                    appInfoSrc = "preload_handle";
+                    break;
                 }
-                lncGetTitleId = reinterpret_cast<LncGetTitleIdFn>(pTitle);
             }
         }
 
-        if (!lncGetTitleId) {
-            int32_t coreMod = static_cast<int32_t>(
-                sceKernelLoadStartModule("/system/common/lib/libSceSysCore.sprx", 0, nullptr, 0, nullptr, nullptr));
-            if (coreMod < 0) {
-                coreMod = static_cast<int32_t>(
-                    sceKernelLoadStartModule("libSceSysCore.sprx", 0, nullptr, 0, nullptr, nullptr));
-            }
-            if (coreMod >= 0) {
-                if (!lncInit) {
-                    void* pInit = nullptr;
-                    sceKernelDlsym(coreMod, "sceLncUtilInitialize", &pInit);
-                    lncInit = reinterpret_cast<LncInitFn>(pInit);
+        if (!getAppInfo) {
+            static const char* kKernelSprxs[] = {
+                "/system/common/lib/libkernel_sys.sprx",
+                "libkernel_sys.sprx",
+                "/system/common/lib/libkernel.sprx",
+                "libkernel.sprx",
+            };
+            for (const char* path : kKernelSprxs) {
+                const int32_t mod = static_cast<int32_t>(
+                    sceKernelLoadStartModule(path, 0, nullptr, 0, nullptr, nullptr));
+                if (mod >= 0) {
+                    void* p = nullptr;
+                    if (sceKernelDlsym(mod, "sceKernelGetAppInfo", &p) >= 0 && p) {
+                        getAppInfo = reinterpret_cast<GetAppInfoFn>(p);
+                        appInfoSrc = path;
+                        break;
+                    }
                 }
-                void* pTitle = nullptr;
-                sceKernelDlsym(coreMod, "sceLncUtilGetAppTitleId", &pTitle);
-                lncGetTitleId = reinterpret_cast<LncGetTitleIdFn>(pTitle);
             }
-        }
-
-        if (lncInit && !lncInitialized) {
-            lncInit();
-            lncInitialized = true;
+        } else if (std::strcmp(appInfoSrc, "none") == 0) {
+            appInfoSrc = "cached";
         }
 
         PSC_LOG_INFO("PRESENCE", std::string("Dynamic PS4 game APIs resolved: bigApp=") +
-                                     (getBigApp ? "1" : "0") + " lncInit=" +
-                                     (lncInit ? "1" : "0") + " lncTitleId=" +
-                                     (lncGetTitleId ? "1" : "0"));
+                                     (getBigApp ? "1" : "0") + " getAppInfo=" +
+                                     (getAppInfo ? "1" : "0") + " (src=" + appInfoSrc + ")");
     }
 };
 
@@ -536,34 +553,48 @@ std::string Ps4GameTracker::detectForegroundTitleId() {
     static int32_t lastLoggedAppId = -1;
 
     if (api.getBigApp) {
-        const int32_t appId = api.getBigApp();
-        int32_t titleRc = -1;
-        std::string tid;
+        const int32_t bigAppId = api.getBigApp();
+        if (bigAppId <= 0) {
+            if (bigAppId != lastLoggedAppId) {
+                lastLoggedAppId = bigAppId;
+                char buf[96];
+                std::snprintf(buf, sizeof(buf), "BigApp cleared: appId=0x%08X",
+                              static_cast<unsigned>(bigAppId));
+                PSC_LOG_INFO("PRESENCE", buf);
+            }
+            return "";
+        }
 
-        if (appId > 0 && api.lncGetTitleId) {
-            char tidBuf[16] {};
-            titleRc = api.lncGetTitleId(appId, tidBuf);
-            if (titleRc >= 0) {
-                tidBuf[sizeof(tidBuf) - 1] = '\0';
-                tid = tidBuf;
-                while (!tid.empty() && !std::isalnum(static_cast<unsigned char>(tid.back()))) {
-                    tid.pop_back();
+        if (api.getAppInfo) {
+            int okPids = 0;
+            int matchedPid = -1;
+            std::string tid;
+            for (int32_t pid = 1; pid <= 4096; ++pid) {
+                uint8_t infoBuf[128] {};
+                if (api.getAppInfo(pid, infoBuf) == 0) {
+                    ++okPids;
+                    int32_t entryAppId = 0;
+                    std::memcpy(&entryAppId, infoBuf, sizeof(entryAppId));
+                    if (entryAppId == bigAppId) {
+                        matchedPid = pid;
+                        tid = extractTitleIdFromAppInfo(infoBuf, sizeof(infoBuf));
+                        break;
+                    }
                 }
             }
-        }
 
-        if (appId != lastLoggedAppId) {
-            lastLoggedAppId = appId;
-            char buf[160];
-            std::snprintf(buf, sizeof(buf),
-                          "BigApp changed: appId=0x%08X titleRc=0x%08X tid='%s'",
-                          static_cast<unsigned>(appId),
-                          static_cast<unsigned>(titleRc),
-                          tid.c_str());
-            PSC_LOG_INFO("PRESENCE", buf);
-        }
+            if (bigAppId != lastLoggedAppId) {
+                lastLoggedAppId = bigAppId;
+                char buf[160];
+                std::snprintf(buf, sizeof(buf),
+                              "BigApp scan: target=0x%08X okPids=%d matchedPid=%d tid='%s'",
+                              static_cast<unsigned>(bigAppId),
+                              okPids,
+                              matchedPid,
+                              tid.c_str());
+                PSC_LOG_INFO("PRESENCE", buf);
+            }
 
-        if (isValidTitleIdFormat(tid)) {
             return tid;
         }
     }
