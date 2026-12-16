@@ -13,6 +13,7 @@
 #include <csignal>
 #include <cstdint>
 #include <fcntl.h>
+#include <signal.h>
 #include <unistd.h>
 
 namespace {

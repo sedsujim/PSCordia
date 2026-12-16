@@ -233,7 +233,7 @@ bool TlsWebSocket::connect(const std::string& wssUrl,
     PSC_LOG_INFO("WS", "[4/7] loading CA bundle " + caBundlePath);
     if (verifyTls && fileExists(caBundlePath)) {
         std::ifstream caFile(caBundlePath, std::ios::binary | std::ios::ate);
-        const std::streamsize caSize = caFile.is_open() ? caFile.tellg() : 0;
+        const std::streamsize caSize = caFile.is_open() ? static_cast<std::streamsize>(caFile.tellg()) : 0;
         if (caSize > 0) {
             std::vector<unsigned char> pem(static_cast<size_t>(caSize) + 1u, 0);
             caFile.seekg(0, std::ios::beg);
