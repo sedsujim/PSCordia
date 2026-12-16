@@ -2,6 +2,7 @@
 #include "pscordia/core/logger.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -155,3 +156,14 @@ void initPs4Crypto() {
 }
 
 }  // namespace pscordia
+
+#ifdef __PS4__
+extern "C" int getentropy(void* buf, size_t len) {
+    if (!buf || len > 256) {
+        errno = EIO;
+        return -1;
+    }
+    pscordia::fillRandomBytes(buf, len);
+    return 0;
+}
+#endif
