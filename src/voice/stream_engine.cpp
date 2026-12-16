@@ -18,14 +18,6 @@
 #include <thread>
 #include <unistd.h>
 
-#if PSCORDIA_ENABLE_VIDEO
-extern "C" {
-#include <libavcodec/avcodec.h>
-#include <libavutil/imgutils.h>
-#include <libswscale/swscale.h>
-}
-#endif
-
 namespace pscordia {
 
 namespace {
@@ -70,6 +62,23 @@ uint64_t parseStreamSnowflake(const std::string& s) {
     return std::strtoull(s.c_str(), nullptr, 10);
 }
 
+std::string extractChannelIdFromStreamKey(const std::string& streamKey) {
+    // stream_key format: type:guild_id:channel_id:user_id
+    const size_t p1 = streamKey.find(':');
+    if (p1 == std::string::npos) {
+        return "";
+    }
+    const size_t p2 = streamKey.find(':', p1 + 1);
+    if (p2 == std::string::npos) {
+        return "";
+    }
+    const size_t p3 = streamKey.find(':', p2 + 1);
+    if (p3 == std::string::npos) {
+        return streamKey.substr(p2 + 1);
+    }
+    return streamKey.substr(p2 + 1, p3 - (p2 + 1));
+}
+
 }  // namespace
 
 StreamEngine::StreamEngine(const AppConfig& config, Ps4Audio& audio, VideoFrameServer& videoServer)
@@ -84,6 +93,11 @@ StreamEngine::~StreamEngine() {
 void StreamEngine::setStatusCallback(StatusCallback cb) {
     std::lock_guard<std::mutex> lock(stateMutex_);
     statusCb_ = std::move(cb);
+}
+
+void StreamEngine::setErrorCallback(std::function<void(const std::string&)> cb) {
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    errorCb_ = std::move(cb);
 }
 
 void StreamEngine::updateConfig(const AppConfig& config) {
@@ -132,6 +146,7 @@ void StreamEngine::beginWatch(const std::string& streamKey,
         voiceSessionId_ = voiceSessionId;
         streamerUserId_ = streamerUserId;
         rtcServerId_.clear();
+        rtcChannelId_.clear();
         endpoint_.clear();
         streamToken_.clear();
     }
@@ -151,19 +166,23 @@ void StreamEngine::beginBroadcast(const std::string& streamKey,
         voiceSessionId_ = voiceSessionId;
         streamerUserId_ = selfUserId;
         rtcServerId_.clear();
+        rtcChannelId_.clear();
         endpoint_.clear();
         streamToken_.clear();
     }
     notifyStatus(StreamStatus::Connecting);
 }
 
-void StreamEngine::onStreamCreate(const std::string& streamKey, const std::string& rtcServerId) {
+void StreamEngine::onStreamCreate(const std::string& streamKey,
+                                  const std::string& rtcServerId,
+                                  const std::string& rtcChannelId) {
     std::lock_guard<std::mutex> lock(stateMutex_);
     if (mode_ == Mode::None || (!streamKey_.empty() && streamKey_ != streamKey)) {
         return;
     }
     streamKey_ = streamKey;
     rtcServerId_ = rtcServerId;
+    rtcChannelId_ = rtcChannelId;
     tryStartIfReadyLocked();
 }
 
@@ -201,6 +220,7 @@ void StreamEngine::stop() {
         streamLabel_.clear();
         streamerUserId_.clear();
         rtcServerId_.clear();
+        rtcChannelId_.clear();
         endpoint_.clear();
         streamToken_.clear();
     }
@@ -231,37 +251,6 @@ void StreamEngine::stopThreads() {
         opus_decoder_destroy(static_cast<OpusDecoder*>(opusDec_));
         opusDec_ = nullptr;
     }
-
-#if PSCORDIA_ENABLE_VIDEO
-    if (ffPkt_) {
-        auto* pkt = static_cast<AVPacket*>(ffPkt_);
-        av_packet_free(&pkt);
-        ffPkt_ = nullptr;
-    }
-    if (ffFrame_) {
-        auto* fr = static_cast<AVFrame*>(ffFrame_);
-        av_frame_free(&fr);
-        ffFrame_ = nullptr;
-    }
-    if (ffYuvFrame_) {
-        auto* fr = static_cast<AVFrame*>(ffYuvFrame_);
-        av_frame_free(&fr);
-        ffYuvFrame_ = nullptr;
-    }
-    if (ffSws_) {
-        sws_freeContext(static_cast<SwsContext*>(ffSws_));
-        ffSws_ = nullptr;
-    }
-    if (ffCodecCtx_) {
-        auto* ctx = static_cast<AVCodecContext*>(ffCodecCtx_);
-        avcodec_free_context(&ctx);
-        ffCodecCtx_ = nullptr;
-    }
-    ffActiveCodecId_ = 0;
-    ffSwsW_ = 0;
-    ffSwsH_ = 0;
-    ffSwsFmt_ = -1;
-#endif
 
     frameAssembly_.clear();
     assemblyHasTs_ = false;
@@ -309,6 +298,7 @@ void StreamEngine::gatewayLoop() {
 
     remoteVideoSsrc_ = 0;
     decodedVideoFrames_ = 0;
+    rxVideoDaveFailCount_ = 0;
     sentVideoFrames_ = 0;
     lastDecodedFrameMs_ = 0;
     lastPliSentMs_ = 0;
@@ -411,20 +401,35 @@ void StreamEngine::handleStreamText(const std::string& rawJson) {
         Mode modeCopy = Mode::None;
         std::string uid;
         std::string rtcId;
+        std::string rtcChanId;
+        std::string skeyCopy;
         std::string targetUid;
+        std::function<void(const std::string&)> errCbCopy;
         {
             std::lock_guard<std::mutex> lock(stateMutex_);
             modeCopy = mode_;
             uid = selfUserId_;
             rtcId = rtcServerId_;
+            rtcChanId = rtcChannelId_;
+            skeyCopy = streamKey_;
             targetUid = streamerUserId_;
+            errCbCopy = errorCb_;
         }
+
+        std::string groupIdStr = rtcChanId;
+        if (groupIdStr.empty()) {
+            groupIdStr = extractChannelIdFromStreamKey(skeyCopy);
+        }
+        if (groupIdStr.empty()) {
+            groupIdStr = rtcId;
+        }
+        PSC_LOG_INFO("STREAM", "Stream DAVE init group_id=" + groupIdStr + " rtc_server_id=" + rtcId);
 
         if (daveVer > 0) {
             if (!targetUid.empty()) {
                 dave_.addRecognizedUser(targetUid);
             }
-            if (dave_.init(daveVer, parseStreamSnowflake(rtcId), uid, selfSsrc_)) {
+            if (dave_.init(daveVer, parseStreamSnowflake(groupIdStr), uid, selfSsrc_)) {
                 if (modeCopy == Mode::Broadcasting) {
                     dave_.assignVideoSsrc(videoSsrc_, 4 /* DAVE_CODEC_H264 */);
                 }
@@ -462,9 +467,20 @@ void StreamEngine::handleStreamText(const std::string& rawJson) {
                 }}
             };
             sws_.sendText(vidOp.dump());
-            capture_.start(1280, 720, 30, 3500, [this](const uint8_t* data, size_t len, bool /*isKf*/, uint64_t pts90k) {
-                publishEncodedH264(data, len, pts90k);
-            });
+            capture_.start(
+                1280,
+                720,
+                30,
+                3500,
+                [this](const uint8_t* data, size_t len, bool /*isKf*/, uint64_t pts90k) {
+                    publishEncodedH264(data, len, pts90k);
+                },
+                [this, errCbCopy](const std::string& errMsg) {
+                    if (errCbCopy) {
+                        errCbCopy(errMsg);
+                    }
+                    notifyStatus(StreamStatus::Error);
+                });
             notifyStatus(StreamStatus::Broadcasting);
         }
 
@@ -517,9 +533,11 @@ void StreamEngine::handleStreamBinary(const std::vector<uint8_t>& bin) {
     const size_t payloadLen = bin.size() - 3;
 
     if (op == 25) {
+        PSC_LOG_INFO("STREAM", "Stream DAVE RX OP 25 External Sender (" + std::to_string(payloadLen) + "B)");
         dave_.setExternalSender(payload, payloadLen);
         sendDaveKeyPackage();
     } else if (op == 27) {
+        PSC_LOG_INFO("STREAM", "Stream DAVE RX OP 27 Proposals (" + std::to_string(payloadLen) + "B)");
         const auto cw = dave_.processProposals(payload, payloadLen);
         if (!cw.empty()) {
             std::vector<uint8_t> out(1 + cw.size());
@@ -529,12 +547,16 @@ void StreamEngine::handleStreamBinary(const std::vector<uint8_t>& bin) {
         }
     } else if (op == 29 && payloadLen > 2) {
         const uint16_t tid = readBe16(payload);
-        if (dave_.processCommit(payload + 2, payloadLen - 2)) {
+        const bool ok = dave_.processCommit(payload + 2, payloadLen - 2);
+        PSC_LOG_INFO("STREAM", "Stream DAVE RX OP 29 Commit transition=" + std::to_string(tid) + " ok=" + (ok ? "1" : "0"));
+        if (ok) {
             sendReadyForTransition(tid);
         }
     } else if (op == 30 && payloadLen > 2) {
         const uint16_t tid = readBe16(payload);
-        if (dave_.processWelcome(payload + 2, payloadLen - 2)) {
+        const bool ok = dave_.processWelcome(payload + 2, payloadLen - 2);
+        PSC_LOG_INFO("STREAM", "Stream DAVE RX OP 30 Welcome transition=" + std::to_string(tid) + " ok=" + (ok ? "1" : "0"));
+        if (ok) {
             sendReadyForTransition(tid);
         }
     }
@@ -793,7 +815,7 @@ void StreamEngine::receiveAndProcessUdp(int64_t nowMs) {
                 handleVp8Rtp(media, mediaLen, rtpTs, marker);
             }
             if (marker && !frameAssembly_.empty()) {
-                decodeAndPublishVideoFrame(pt);
+                decryptAndForwardVideoFrame(pt);
                 frameAssembly_.clear();
                 assemblyHasTs_ = false;
                 lastDecodedFrameMs_ = nowMs;
@@ -864,8 +886,7 @@ void StreamEngine::handleVp8Rtp(const uint8_t* media, size_t mediaLen, uint32_t 
     }
 }
 
-void StreamEngine::decodeAndPublishVideoFrame(int codecType) {
-#if PSCORDIA_ENABLE_VIDEO
+void StreamEngine::decryptAndForwardVideoFrame(int codecType) {
     std::string senderId;
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
@@ -874,101 +895,20 @@ void StreamEngine::decodeAndPublishVideoFrame(int codecType) {
 
     std::vector<uint8_t> plainVideo;
     if (!dave_.decryptVideoFrame(senderId, frameAssembly_.data(), frameAssembly_.size(), plainVideo)) {
+        if (rxVideoDaveFailCount_ < 5) {
+            PSC_LOG_WARN("STREAM", "DAVE video decrypt failed sender=" + senderId +
+                         " len=" + std::to_string(frameAssembly_.size()));
+        }
+        ++rxVideoDaveFailCount_;
         return;
     }
 
-    const int targetCodecId = (codecType == kPtVp8) ? AV_CODEC_ID_VP8 : AV_CODEC_ID_H264;
-    if (!ffCodecCtx_ || ffActiveCodecId_ != targetCodecId) {
-        if (ffCodecCtx_) {
-            auto* old = static_cast<AVCodecContext*>(ffCodecCtx_);
-            avcodec_free_context(&old);
-            ffCodecCtx_ = nullptr;
-        }
-        const AVCodec* codec = avcodec_find_decoder(static_cast<AVCodecID>(targetCodecId));
-        if (!codec) {
-            return;
-        }
-        AVCodecContext* ctx = avcodec_alloc_context3(codec);
-        if (!ctx) {
-            return;
-        }
-        ctx->thread_count = 2;
-        ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
-        if (avcodec_open2(ctx, codec, nullptr) < 0) {
-            avcodec_free_context(&ctx);
-            return;
-        }
-        ffCodecCtx_ = ctx;
-        ffActiveCodecId_ = targetCodecId;
-        if (!ffPkt_) ffPkt_ = av_packet_alloc();
-        if (!ffFrame_) ffFrame_ = av_frame_alloc();
-        if (!ffYuvFrame_) ffYuvFrame_ = av_frame_alloc();
+    videoServer_.publishCompressedFrame(static_cast<uint32_t>(codecType), plainVideo.data(), plainVideo.size());
+    ++decodedVideoFrames_;
+    if (decodedVideoFrames_ == 1 || (decodedVideoFrames_ % 180) == 0) {
+        PSC_LOG_INFO("STREAM", "Forwarded RX video frames=" + std::to_string(decodedVideoFrames_) +
+                     " bytes=" + std::to_string(plainVideo.size()));
     }
-
-    auto* ctx = static_cast<AVCodecContext*>(ffCodecCtx_);
-    auto* pkt = static_cast<AVPacket*>(ffPkt_);
-    auto* frame = static_cast<AVFrame*>(ffFrame_);
-    auto* yuvFrame = static_cast<AVFrame*>(ffYuvFrame_);
-    if (!ctx || !pkt || !frame) {
-        return;
-    }
-
-    av_packet_unref(pkt);
-    pkt->data = plainVideo.data();
-    pkt->size = static_cast<int>(plainVideo.size());
-    if (avcodec_send_packet(ctx, pkt) < 0) {
-        return;
-    }
-
-    while (avcodec_receive_frame(ctx, frame) == 0) {
-        if (frame->width <= 0 || frame->height <= 0) {
-            continue;
-        }
-        if (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P) {
-            videoServer_.publishFrame(
-                static_cast<uint32_t>(frame->width),
-                static_cast<uint32_t>(frame->height),
-                frame->data[0], frame->linesize[0],
-                frame->data[1], frame->linesize[1],
-                frame->data[2], frame->linesize[2]);
-        } else if (yuvFrame) {
-            if (!ffSws_ || ffSwsW_ != frame->width || ffSwsH_ != frame->height || ffSwsFmt_ != frame->format) {
-                if (ffSws_) {
-                    sws_freeContext(static_cast<SwsContext*>(ffSws_));
-                }
-                ffSws_ = sws_getContext(
-                    frame->width, frame->height, static_cast<AVPixelFormat>(frame->format),
-                    frame->width, frame->height, AV_PIX_FMT_YUV420P,
-                    SWS_BILINEAR, nullptr, nullptr, nullptr);
-                ffSwsW_ = frame->width;
-                ffSwsH_ = frame->height;
-                ffSwsFmt_ = frame->format;
-                av_frame_unref(yuvFrame);
-                yuvFrame->format = AV_PIX_FMT_YUV420P;
-                yuvFrame->width = frame->width;
-                yuvFrame->height = frame->height;
-                av_frame_get_buffer(yuvFrame, 32);
-            }
-            if (ffSws_) {
-                sws_scale(static_cast<SwsContext*>(ffSws_), frame->data, frame->linesize,
-                          0, frame->height, yuvFrame->data, yuvFrame->linesize);
-                videoServer_.publishFrame(
-                    static_cast<uint32_t>(frame->width),
-                    static_cast<uint32_t>(frame->height),
-                    yuvFrame->data[0], yuvFrame->linesize[0],
-                    yuvFrame->data[1], yuvFrame->linesize[1],
-                    yuvFrame->data[2], yuvFrame->linesize[2]);
-            }
-        }
-        ++decodedVideoFrames_;
-        if (decodedVideoFrames_ == 1 || (decodedVideoFrames_ % 180) == 0) {
-            PSC_LOG_INFO("STREAM", "Decoded RX video frames=" + std::to_string(decodedVideoFrames_) +
-                         " (" + std::to_string(frame->width) + "x" + std::to_string(frame->height) + ")");
-        }
-    }
-#else
-    (void)codecType;
-#endif
 }
 
 void StreamEngine::publishEncodedH264(const uint8_t* annexBData, size_t len, uint64_t pts90k) {

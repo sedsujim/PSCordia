@@ -106,7 +106,7 @@ Ps4VideoCapture::~Ps4VideoCapture() {
     stop();
 }
 
-bool Ps4VideoCapture::start(int width, int height, int fps, int bitrateKbps, H264FrameCallback cb) {
+bool Ps4VideoCapture::start(int width, int height, int fps, int bitrateKbps, H264FrameCallback cb, CaptureErrorCallback onError) {
     if (running_.exchange(true)) {
         return true;
     }
@@ -115,6 +115,7 @@ bool Ps4VideoCapture::start(int width, int height, int fps, int bitrateKbps, H26
     fps_ = std::max(15, std::min(60, fps));
     bitrateKbps_ = std::max(1000, std::min(15000, bitrateKbps));
     callback_ = std::move(cb);
+    errorCb_ = std::move(onError);
     keyframeRequested_.store(true, std::memory_order_relaxed);
     backendName_ = "starting";
 
@@ -154,7 +155,11 @@ void Ps4VideoCapture::captureLoop() {
         return;
     }
     if (running_.load(std::memory_order_relaxed)) {
-        PSC_LOG_ERROR("VCAP", "Avcap unavailable & no local ps4-stream on 127.0.0.1:5900");
+        const std::string msg = "Captura H.264 no disponible (Avcap bloqueo/sandbox y sin ps4-stream en 127.0.0.1:5900)";
+        PSC_LOG_ERROR("VCAP", msg);
+        if (errorCb_) {
+            errorCb_(msg);
+        }
         running_.store(false);
     }
 }
@@ -174,6 +179,9 @@ bool Ps4VideoCapture::runAvcapBackend() {
     using SetInfoFn = int (*)(void*, unsigned, const void*, size_t);
 
     int32_t mod = static_cast<int32_t>(sceKernelLoadStartModule("/system/common/lib/libSceAvcap.sprx", 0, nullptr, 0, nullptr, nullptr));
+    if (mod < 0) {
+        mod = static_cast<int32_t>(sceKernelLoadStartModule("/system/priv/lib/libSceAvcap.sprx", 0, nullptr, 0, nullptr, nullptr));
+    }
     if (mod < 0) {
         mod = static_cast<int32_t>(sceKernelLoadStartModule("libSceAvcap.sprx", 0, nullptr, 0, nullptr, nullptr));
     }

@@ -36,6 +36,7 @@ public:
     StreamEngine& operator=(const StreamEngine&) = delete;
 
     void setStatusCallback(StatusCallback cb);
+    void setErrorCallback(std::function<void(const std::string&)> cb);
     void updateConfig(const AppConfig& config);
 
     void beginWatch(const std::string& streamKey,
@@ -48,7 +49,9 @@ public:
                         const std::string& selfUserId,
                         const std::string& voiceSessionId);
 
-    void onStreamCreate(const std::string& streamKey, const std::string& rtcServerId);
+    void onStreamCreate(const std::string& streamKey,
+                        const std::string& rtcServerId,
+                        const std::string& rtcChannelId);
     void onStreamServerUpdate(const std::string& streamKey,
                               const std::string& endpoint,
                               const std::string& token);
@@ -85,7 +88,7 @@ private:
     void receiveAndProcessUdp(int64_t nowMs);
     void handleH264Rtp(const uint8_t* media, size_t mediaLen, uint32_t rtpTs, bool marker);
     void handleVp8Rtp(const uint8_t* media, size_t mediaLen, uint32_t rtpTs, bool marker);
-    void decodeAndPublishVideoFrame(int codecType);
+    void decryptAndForwardVideoFrame(int codecType);
     void sendRtcpPli(uint32_t mediaSsrc);
 
     void publishEncodedH264(const uint8_t* annexBData, size_t len, uint64_t pts90k);
@@ -98,6 +101,7 @@ private:
     Ps4Audio& audio_;
     VideoFrameServer& videoServer_;
     StatusCallback statusCb_;
+    std::function<void(const std::string&)> errorCb_;
 
     mutable std::mutex stateMutex_;
     Mode mode_ = Mode::None;
@@ -107,6 +111,7 @@ private:
     std::string voiceSessionId_;
     std::string streamerUserId_;
     std::string rtcServerId_;
+    std::string rtcChannelId_;
     std::string endpoint_;
     std::string streamToken_;
 
@@ -135,17 +140,8 @@ private:
     int heartbeatIntervalMs_ = 13750;
     int64_t voiceSeq_ = -1;
 
-    // Decodificación RX
+    // Decodificación Opus RX y ensamblaje de frames comprimidos
     void* opusDec_ = nullptr;
-    void* ffCodecCtx_ = nullptr;
-    void* ffFrame_ = nullptr;
-    void* ffYuvFrame_ = nullptr;
-    void* ffSws_ = nullptr;
-    void* ffPkt_ = nullptr;
-    int ffActiveCodecId_ = 0;
-    int ffSwsW_ = 0;
-    int ffSwsH_ = 0;
-    int ffSwsFmt_ = -1;
 
     std::vector<uint8_t> frameAssembly_;
     int assemblyCodec_ = 0;  // 101=H264, 103=VP8
@@ -154,6 +150,7 @@ private:
     int64_t lastDecodedFrameMs_ = 0;
     int64_t lastPliSentMs_ = 0;
     uint64_t decodedVideoFrames_ = 0;
+    uint64_t rxVideoDaveFailCount_ = 0;
     uint64_t sentVideoFrames_ = 0;
 };
 

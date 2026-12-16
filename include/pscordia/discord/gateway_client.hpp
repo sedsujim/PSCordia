@@ -32,7 +32,8 @@ struct GatewayCallbacks {
                        const std::string& username,
                        bool selfStream)> onPeerVoiceStateUpdate;
     std::function<void(const std::string& streamKey,
-                       const std::string& rtcServerId)> onStreamCreate;
+                       const std::string& rtcServerId,
+                       const std::string& rtcChannelId)> onStreamCreate;
     std::function<void(const std::string& streamKey,
                        const std::string& endpoint,
                        const std::string& token)> onStreamServerUpdate;

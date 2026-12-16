@@ -4,13 +4,14 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <vector>
 
 namespace pscordia {
 
 constexpr uint16_t kDefaultVideoPort = 41908;
-constexpr uint32_t kVideoFrameMagic = 0x50535646u;  // "PSVF"
+constexpr uint32_t kVideoPacketMagic = 0x50535643u;  // "PSVC"
 
 struct Yuv420Frame {
     uint32_t width = 0;
@@ -21,9 +22,14 @@ struct Yuv420Frame {
     std::vector<uint8_t> v;
 };
 
+struct EncodedVideoPacket {
+    uint32_t codecId = 0;  // 101=H264, 103=VP8
+    std::vector<uint8_t> data;
+};
+
 /**
- * Servidor TCP binario de 1-slot sobre localhost para enviar el último frame YUV420P
- * decodificado desde el daemon (StreamEngine) hacia la UI (AppUi SDL2).
+ * Servidor TCP binario sobre localhost para reenviar Access Units comprimidos (H.264/VP8)
+ * desde el daemon (StreamEngine) hacia la UI (VideoDecoderClient + FFmpeg + SDL2).
  */
 class VideoFrameServer {
 public:
@@ -36,14 +42,7 @@ public:
     bool start(uint16_t port = kDefaultVideoPort);
     void stop();
 
-    void publishFrame(uint32_t width,
-                      uint32_t height,
-                      const uint8_t* yPtr,
-                      int yStride,
-                      const uint8_t* uPtr,
-                      int uStride,
-                      const uint8_t* vPtr,
-                      int vStride);
+    void publishCompressedFrame(uint32_t codecId, const uint8_t* data, size_t len);
 
 private:
     void runLoop();
@@ -51,40 +50,11 @@ private:
     uint16_t port_ = kDefaultVideoPort;
     int listenFd_ = -1;
     std::atomic<bool> running_{false};
+    std::atomic<bool> clientConnected_{false};
     LargeStackThread worker_;
 
-    std::mutex frameMutex_;
-    Yuv420Frame pending_;
-};
-
-/**
- * Cliente TCP no bloqueante para recibir el último frame YUV420P en el hilo de render UI.
- */
-class VideoFrameClient {
-public:
-    VideoFrameClient() = default;
-    ~VideoFrameClient();
-
-    VideoFrameClient(const VideoFrameClient&) = delete;
-    VideoFrameClient& operator=(const VideoFrameClient&) = delete;
-
-    void setPort(uint16_t port) { port_ = port; }
-    void setActive(bool active);
-    bool takeLatestFrame(Yuv420Frame& out);
-
-private:
-    void startThread();
-    void stopThread();
-    void runLoop();
-
-    uint16_t port_ = kDefaultVideoPort;
-    std::atomic<bool> active_{false};
-    std::atomic<bool> running_{false};
-    LargeStackThread worker_;
-
-    std::mutex frameMutex_;
-    Yuv420Frame latest_;
-    bool hasNewFrame_ = false;
+    std::mutex queueMutex_;
+    std::deque<EncodedVideoPacket> queue_;
 };
 
 }  // namespace pscordia

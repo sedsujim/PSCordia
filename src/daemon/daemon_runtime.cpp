@@ -157,6 +157,9 @@ void DaemonRuntime::runLoop() {
         }
         ipcServer->broadcast(ipc::makeEventStreamStatus(sst, skey, slabel));
     });
+    stream->setErrorCallback([&](const std::string& errMsg) {
+        ipcServer->broadcast(ipc::makeEventError(errMsg));
+    });
 
     auto wireGatewayCallbacks = [&]() -> GatewayCallbacks {
         return GatewayCallbacks{
@@ -256,8 +259,8 @@ void DaemonRuntime::runLoop() {
                     ipcServer->broadcast(ipc::makeEventActiveStreams(copyStreams));
                 }
             },
-            [&](const std::string& skey, const std::string& rtcServerId) {
-                stream->onStreamCreate(skey, rtcServerId);
+            [&](const std::string& skey, const std::string& rtcServerId, const std::string& rtcChannelId) {
+                stream->onStreamCreate(skey, rtcServerId, rtcChannelId);
             },
             [&](const std::string& skey, const std::string& ep, const std::string& tok) {
                 stream->onStreamServerUpdate(skey, ep, tok);

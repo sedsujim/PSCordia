@@ -42,6 +42,7 @@ set(PSCORDIA_UI_SOURCES
     src/platform/ps4_pad.cpp
     src/platform/ps4_ime.cpp
     src/ipc/ipc_client.cpp
+    src/ui/video_decoder_client.cpp
     src/ui/app_ui.cpp
     src/ui/ui_main.cpp
 )
@@ -80,14 +81,8 @@ if(PS4)
         mbedcrypto
         opus
         sodium
-        avcodec
-        swresample
-        swscale
-        avutil
         z
-        bz2
     )
-    target_compile_definitions(pscordia_runtime PUBLIC PSCORDIA_ENABLE_VIDEO=1)
     target_link_options(pscordia_runtime INTERFACE "--wrap=sysconf")
 
     if(PSCORDIA_ENABLE_DAVE)
@@ -136,6 +131,7 @@ if(PS4)
         SceNetCtl
         SceSystemService
     )
+    target_compile_definitions(pscordia_ui PRIVATE PSCORDIA_ENABLE_VIDEO=1)
 
     set(DAEMON_AUTH_INFO "010000000010003800000000001C004000FF00000000008000000000000000000000000000000000000000C000400040000000000000008000000000000000F00040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
     add_custom_command(
@@ -172,10 +168,14 @@ if(PS4)
         SDL2_ttf
         freetype
         png
-        bz2
         SDL2
         samplerate
+        avcodec
+        swresample
+        swscale
+        avutil
         z
+        bz2
         SceVideoOut
         ScePigletv2VSH
         SceSysUtil
@@ -190,6 +190,7 @@ if(PS4)
         SceNetCtl
         SceSystemService
     )
+    target_compile_definitions(pscordia_ui PRIVATE PSCORDIA_ENABLE_VIDEO=1)
 
     # Preparar staging limpio para add_pkg (que escribe/borra eboot.bin, param.sfo y .gp4)
     set(PKG_STAGING_DIR "${CMAKE_BINARY_DIR}/pkg_staging")

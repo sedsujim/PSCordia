@@ -4,6 +4,7 @@
 #include <chrono>
 #include <nlohmann/json.hpp>
 #include <thread>
+#include <unordered_map>
 
 namespace pscordia {
 
@@ -310,6 +311,70 @@ void GatewayClient::handlePayload(const std::string& rawJson) {
         if (callbacks_.onMessageCreate) {
             callbacks_.onMessageCreate(m);
         }
+    } else if (eventName == "READY_SUPPLEMENTAL") {
+        std::unordered_map<std::string, std::string> memberNames;
+        if (d.contains("merged_members") && d["merged_members"].is_array()) {
+            for (const auto& guildMembers : d["merged_members"]) {
+                if (!guildMembers.is_array()) {
+                    continue;
+                }
+                for (const auto& m : guildMembers) {
+                    if (!m.is_object()) {
+                        continue;
+                    }
+                    std::string uid = m.value("user_id", "");
+                    std::string uname;
+                    if (m.contains("nick") && m["nick"].is_string() && !m["nick"].get<std::string>().empty()) {
+                        uname = m["nick"].get<std::string>();
+                    }
+                    if (m.contains("user") && m["user"].is_object()) {
+                        const auto& u = m["user"];
+                        if (uid.empty()) {
+                            uid = u.value("id", "");
+                        }
+                        if (uname.empty()) {
+                            if (u.contains("global_name") && u["global_name"].is_string() &&
+                                !u["global_name"].get<std::string>().empty()) {
+                                uname = u["global_name"].get<std::string>();
+                            } else if (u.contains("username") && u["username"].is_string()) {
+                                uname = u["username"].get<std::string>();
+                            }
+                        }
+                    }
+                    if (!uid.empty() && !uname.empty()) {
+                        memberNames[uid] = uname;
+                    }
+                }
+            }
+        }
+
+        int discovered = 0;
+        if (d.contains("guilds") && d["guilds"].is_array() && callbacks_.onPeerVoiceStateUpdate) {
+            for (const auto& gItem : d["guilds"]) {
+                if (!gItem.is_object()) {
+                    continue;
+                }
+                const std::string gid = gItem.value("id", "");
+                if (gid.empty() || !gItem.contains("voice_states") || !gItem["voice_states"].is_array()) {
+                    continue;
+                }
+                for (const auto& vs : gItem["voice_states"]) {
+                    if (!vs.value("self_stream", false)) {
+                        continue;
+                    }
+                    const std::string uid = vs.value("user_id", "");
+                    const std::string cid = (vs.contains("channel_id") && vs["channel_id"].is_string())
+                        ? vs["channel_id"].get<std::string>() : "";
+                    if (!uid.empty() && !cid.empty()) {
+                        auto it = memberNames.find(uid);
+                        const std::string uname = (it != memberNames.end()) ? it->second : uid;
+                        callbacks_.onPeerVoiceStateUpdate(gid, cid, uid, uname, true);
+                        ++discovered;
+                    }
+                }
+            }
+        }
+        PSC_LOG_INFO("GW", "READY_SUPPLEMENTAL discovered " + std::to_string(discovered) + " active streams");
     } else if (eventName == "GUILD_CREATE") {
         const std::string gid = d.value("id", "");
         if (!gid.empty() && d.contains("voice_states") && d["voice_states"].is_array() && callbacks_.onPeerVoiceStateUpdate) {
@@ -358,8 +423,14 @@ void GatewayClient::handlePayload(const std::string& rawJson) {
     } else if (eventName == "STREAM_CREATE") {
         const std::string skey = d.value("stream_key", "");
         const std::string rtcId = d.value("rtc_server_id", "");
+        std::string rtcChanId = (d.contains("rtc_channel_id") && d["rtc_channel_id"].is_string())
+            ? d["rtc_channel_id"].get<std::string>() : "";
+        if (rtcChanId.empty() && d.contains("channel_id") && d["channel_id"].is_string()) {
+            rtcChanId = d["channel_id"].get<std::string>();
+        }
+        PSC_LOG_INFO("GW", "STREAM_CREATE key=" + skey + " rtc_server_id=" + rtcId + " rtc_channel_id=" + rtcChanId);
         if (callbacks_.onStreamCreate && !skey.empty()) {
-            callbacks_.onStreamCreate(skey, rtcId);
+            callbacks_.onStreamCreate(skey, rtcId, rtcChanId);
         }
     } else if (eventName == "STREAM_SERVER_UPDATE") {
         const std::string skey = d.value("stream_key", "");

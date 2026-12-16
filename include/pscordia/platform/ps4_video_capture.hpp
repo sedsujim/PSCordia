@@ -11,6 +11,7 @@
 namespace pscordia {
 
 using H264FrameCallback = std::function<void(const uint8_t* annexBData, size_t len, bool isKeyframe, uint64_t pts90k)>;
+using CaptureErrorCallback = std::function<void(const std::string&)>;
 
 /**
  * Captura hardware H.264 de pantalla/juego en PS4 (720p):
@@ -26,7 +27,7 @@ public:
     Ps4VideoCapture(const Ps4VideoCapture&) = delete;
     Ps4VideoCapture& operator=(const Ps4VideoCapture&) = delete;
 
-    bool start(int width, int height, int fps, int bitrateKbps, H264FrameCallback cb);
+    bool start(int width, int height, int fps, int bitrateKbps, H264FrameCallback cb, CaptureErrorCallback onError = nullptr);
     void stop();
     void requestKeyframe();
 
@@ -43,6 +44,7 @@ private:
     int fps_ = 30;
     int bitrateKbps_ = 3500;
     H264FrameCallback callback_;
+    CaptureErrorCallback errorCb_;
 
     std::atomic<bool> running_{false};
     std::atomic<bool> keyframeRequested_{true};

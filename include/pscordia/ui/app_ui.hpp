@@ -23,6 +23,9 @@ struct UiViewState {
     int selectedChannelIdx = 0;
     int messageScrollOffset = 0;
     bool showLogOverlay = false;
+    bool showStreamOverlay = false;
+    int selectedStreamIdx = 0;
+    bool watchingStreamRequested = false;
     bool watchingVideo = false;
     uint32_t videoW = 0;
     uint32_t videoH = 0;

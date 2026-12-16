@@ -3,7 +3,7 @@
 #include "pscordia/daemon/daemon_runtime.hpp"
 #include "pscordia/ipc/ipc_client.hpp"
 #include "pscordia/ipc/ipc_protocol.hpp"
-#include "pscordia/ipc/video_frame_bridge.hpp"
+#include "pscordia/ui/video_decoder_client.hpp"
 #include "pscordia/platform/ps4_ime.hpp"
 #include "pscordia/platform/ps4_pad.hpp"
 #include "pscordia/platform/ps4_system.hpp"
@@ -94,7 +94,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
     IpcClient ipcClient;
     ipcClient.setPort(localCfg.ipcPort);
 
-    VideoFrameClient videoClient;
+    VideoDecoderClient videoClient;
     videoClient.setPort(kDefaultVideoPort);
 
     DaemonRuntime embeddedDaemon;
@@ -203,6 +203,11 @@ int main(int /*argc*/, char* /*argv*/[]) {
                 view.snapshot.streamStatus = static_cast<StreamStatus>(ipcEv.value("status", 0));
                 view.snapshot.activeStreamKey = ipcEv.value("stream_key", "");
                 view.snapshot.activeStreamLabel = ipcEv.value("label", "");
+                if (view.snapshot.streamStatus == StreamStatus::Idle ||
+                    view.snapshot.streamStatus == StreamStatus::Error) {
+                    view.watchingStreamRequested = false;
+                    view.watchingVideo = false;
+                }
             } else if (evName == "active_streams") {
                 view.snapshot.availableStreams.clear();
                 if (ipcEv.contains("streams") && ipcEv["streams"].is_array()) {
@@ -210,12 +215,16 @@ int main(int /*argc*/, char* /*argv*/[]) {
                         view.snapshot.availableStreams.push_back(activeStreamFromJson(item));
                     }
                 }
+                if (view.selectedStreamIdx >= static_cast<int>(view.snapshot.availableStreams.size())) {
+                    view.selectedStreamIdx = 0;
+                }
             } else if (evName == "error") {
                 view.bannerError = ipcEv.value("message", "Error del daemon");
             }
         }
 
-        const bool shouldReceiveVideo = (view.snapshot.streamStatus == StreamStatus::Watching);
+        const bool shouldReceiveVideo =
+            view.watchingStreamRequested || (view.snapshot.streamStatus == StreamStatus::Watching);
         videoClient.setActive(shouldReceiveVideo);
         if (shouldReceiveVideo) {
             Yuv420Frame vidFrame;
@@ -239,20 +248,14 @@ int main(int /*argc*/, char* /*argv*/[]) {
         } else {
             pad.update();
 
-            if (pad.justPressed(PadButton::Options)) {
+            const bool inFullscreenStream =
+                view.watchingStreamRequested || (view.snapshot.streamStatus == StreamStatus::Watching);
+
+            if (pad.justPressed(PadButton::Options) && !inFullscreenStream) {
                 view.showLogOverlay = !view.showLogOverlay;
                 if (view.showLogOverlay && view.daemonConnected) {
                     ipcClient.sendCommand(ipc::makeCmdGetLogs());
                 }
-            }
-
-            if (pad.justPressed(PadButton::L1)) {
-                int p = static_cast<int>(view.activePane);
-                view.activePane = static_cast<UiPane>((p + 2) % 3);
-            }
-            if (pad.justPressed(PadButton::R1)) {
-                int p = static_cast<int>(view.activePane);
-                view.activePane = static_cast<UiPane>((p + 1) % 3);
             }
 
             if (pad.justPressed(PadButton::Triangle) && view.daemonConnected) {
@@ -260,76 +263,117 @@ int main(int /*argc*/, char* /*argv*/[]) {
             }
 
             if (pad.justPressed(PadButton::Square) && view.daemonConnected) {
-                if (view.snapshot.streamStatus == StreamStatus::Watching ||
-                    view.snapshot.streamStatus == StreamStatus::Connecting) {
+                if (inFullscreenStream) {
                     ipcClient.sendCommand(ipc::makeCmdStopStream());
-                } else if (!view.snapshot.availableStreams.empty()) {
-                    ipcClient.sendCommand(ipc::makeCmdWatchStream(view.snapshot.availableStreams[0].streamKey));
+                    view.watchingStreamRequested = false;
+                    view.watchingVideo = false;
                 } else {
-                    view.bannerError = "No hay streams activos en este canal de voz";
+                    view.showStreamOverlay = !view.showStreamOverlay;
+                    view.selectedStreamIdx = 0;
                 }
             }
 
-            if (pad.justPressed(PadButton::R2) && view.daemonConnected) {
-                if (view.snapshot.streamStatus == StreamStatus::Broadcasting) {
+            if (inFullscreenStream) {
+                if (pad.justPressed(PadButton::Circle) && view.daemonConnected) {
                     ipcClient.sendCommand(ipc::makeCmdStopStream());
-                } else if (view.snapshot.voiceStatus == VoiceStatus::Connected) {
-                    ipcClient.sendCommand(ipc::makeCmdStartGoLive());
-                } else {
-                    view.bannerError = "Conecta a un canal de voz antes de usar Go Live";
+                    view.watchingStreamRequested = false;
+                    view.watchingVideo = false;
                 }
-            }
-
-            if (pad.justPressed(PadButton::Circle)) {
-                if (view.snapshot.voiceStatus != VoiceStatus::Disconnected && view.daemonConnected) {
-                    ipcClient.sendCommand(ipc::makeCmdLeaveVoice());
-                } else {
-                    view.activePane = UiPane::Channels;
-                }
-            }
-
-            if (pad.justPressed(PadButton::Up)) {
-                if (view.activePane == UiPane::Guilds && view.selectedGuildIdx > 0) {
-                    --view.selectedGuildIdx;
-                } else if (view.activePane == UiPane::Channels && view.selectedChannelIdx > 0) {
-                    --view.selectedChannelIdx;
-                } else if (view.activePane == UiPane::Messages &&
-                           view.messageScrollOffset + 1 < static_cast<int>(view.snapshot.messages.size())) {
-                    ++view.messageScrollOffset;
-                }
-            }
-
-            if (pad.justPressed(PadButton::Down)) {
-                if (view.activePane == UiPane::Guilds &&
-                    view.selectedGuildIdx + 1 < static_cast<int>(view.snapshot.guilds.size())) {
-                    ++view.selectedGuildIdx;
-                } else if (view.activePane == UiPane::Channels &&
-                           view.selectedChannelIdx + 1 < static_cast<int>(view.snapshot.channels.size())) {
-                    ++view.selectedChannelIdx;
-                } else if (view.activePane == UiPane::Messages && view.messageScrollOffset > 0) {
-                    --view.messageScrollOffset;
-                }
-            }
-
-            if (pad.justPressed(PadButton::Cross) && view.daemonConnected) {
-                if (view.activePane == UiPane::Guilds &&
-                    view.selectedGuildIdx >= 0 &&
-                    view.selectedGuildIdx < static_cast<int>(view.snapshot.guilds.size())) {
-                    const auto& g = view.snapshot.guilds[static_cast<size_t>(view.selectedGuildIdx)];
-                    ipcClient.sendCommand(ipc::makeCmdSelectGuild(g.id));
-                    view.activePane = UiPane::Channels;
-                } else if (view.activePane == UiPane::Channels &&
-                           view.selectedChannelIdx >= 0 &&
-                           view.selectedChannelIdx < static_cast<int>(view.snapshot.channels.size())) {
-                    const auto& ch = view.snapshot.channels[static_cast<size_t>(view.selectedChannelIdx)];
-                    if (ch.isVoiceLike()) {
-                        ipcClient.sendCommand(ipc::makeCmdJoinVoice(view.snapshot.activeGuildId, ch.id));
+            } else if (view.showStreamOverlay) {
+                if (pad.justPressed(PadButton::Circle)) {
+                    view.showStreamOverlay = false;
+                } else if (pad.justPressed(PadButton::Up) && view.selectedStreamIdx > 0) {
+                    --view.selectedStreamIdx;
+                } else if (pad.justPressed(PadButton::Down) &&
+                           view.selectedStreamIdx + 1 < static_cast<int>(view.snapshot.availableStreams.size())) {
+                    ++view.selectedStreamIdx;
+                } else if (pad.justPressed(PadButton::Cross) && view.daemonConnected &&
+                           !view.snapshot.availableStreams.empty()) {
+                    if (view.snapshot.voiceChannelId.empty()) {
+                        view.bannerError = "Entra primero a un canal [VOZ] con [X]";
+                        view.showStreamOverlay = false;
                     } else {
-                        ipcClient.sendCommand(ipc::makeCmdSelectChannel(view.snapshot.activeGuildId, ch.id));
-                        view.activePane = UiPane::Messages;
+                        const int idx = std::max(0, std::min(view.selectedStreamIdx,
+                            static_cast<int>(view.snapshot.availableStreams.size()) - 1));
+                        const auto& st = view.snapshot.availableStreams[static_cast<size_t>(idx)];
+                        view.snapshot.activeStreamLabel = st.username.empty() ? st.userId : st.username;
+                        ipcClient.sendCommand(ipc::makeCmdWatchStream(st.streamKey));
+                        view.showStreamOverlay = false;
+                        view.watchingStreamRequested = true;
+                        view.watchingVideo = false;
                     }
-                } else if (view.activePane == UiPane::Messages && !view.snapshot.activeChannelId.empty()) {
-                    ime.open(sys.userId(), "PSCordia - Enviar mensaje", "Escribe tu mensaje...", "", 500);
+                }
+            } else {
+                if (pad.justPressed(PadButton::L1)) {
+                    int p = static_cast<int>(view.activePane);
+                    view.activePane = static_cast<UiPane>((p + 2) % 3);
+                }
+                if (pad.justPressed(PadButton::R1)) {
+                    int p = static_cast<int>(view.activePane);
+                    view.activePane = static_cast<UiPane>((p + 1) % 3);
+                }
+
+                if (pad.justPressed(PadButton::R2) && view.daemonConnected) {
+                    if (view.snapshot.streamStatus == StreamStatus::Broadcasting) {
+                        ipcClient.sendCommand(ipc::makeCmdStopStream());
+                    } else if (view.snapshot.voiceStatus == VoiceStatus::Connected) {
+                        ipcClient.sendCommand(ipc::makeCmdStartGoLive());
+                    } else {
+                        view.bannerError = "Conecta a un canal de voz antes de usar Go Live";
+                    }
+                }
+
+                if (pad.justPressed(PadButton::Circle)) {
+                    if (view.snapshot.voiceStatus != VoiceStatus::Disconnected && view.daemonConnected) {
+                        ipcClient.sendCommand(ipc::makeCmdLeaveVoice());
+                    } else {
+                        view.activePane = UiPane::Channels;
+                    }
+                }
+
+                if (pad.justPressed(PadButton::Up)) {
+                    if (view.activePane == UiPane::Guilds && view.selectedGuildIdx > 0) {
+                        --view.selectedGuildIdx;
+                    } else if (view.activePane == UiPane::Channels && view.selectedChannelIdx > 0) {
+                        --view.selectedChannelIdx;
+                    } else if (view.activePane == UiPane::Messages &&
+                               view.messageScrollOffset + 1 < static_cast<int>(view.snapshot.messages.size())) {
+                        ++view.messageScrollOffset;
+                    }
+                }
+
+                if (pad.justPressed(PadButton::Down)) {
+                    if (view.activePane == UiPane::Guilds &&
+                        view.selectedGuildIdx + 1 < static_cast<int>(view.snapshot.guilds.size())) {
+                        ++view.selectedGuildIdx;
+                    } else if (view.activePane == UiPane::Channels &&
+                               view.selectedChannelIdx + 1 < static_cast<int>(view.snapshot.channels.size())) {
+                        ++view.selectedChannelIdx;
+                    } else if (view.activePane == UiPane::Messages && view.messageScrollOffset > 0) {
+                        --view.messageScrollOffset;
+                    }
+                }
+
+                if (pad.justPressed(PadButton::Cross) && view.daemonConnected) {
+                    if (view.activePane == UiPane::Guilds &&
+                        view.selectedGuildIdx >= 0 &&
+                        view.selectedGuildIdx < static_cast<int>(view.snapshot.guilds.size())) {
+                        const auto& g = view.snapshot.guilds[static_cast<size_t>(view.selectedGuildIdx)];
+                        ipcClient.sendCommand(ipc::makeCmdSelectGuild(g.id));
+                        view.activePane = UiPane::Channels;
+                    } else if (view.activePane == UiPane::Channels &&
+                               view.selectedChannelIdx >= 0 &&
+                               view.selectedChannelIdx < static_cast<int>(view.snapshot.channels.size())) {
+                        const auto& ch = view.snapshot.channels[static_cast<size_t>(view.selectedChannelIdx)];
+                        if (ch.isVoiceLike()) {
+                            ipcClient.sendCommand(ipc::makeCmdJoinVoice(view.snapshot.activeGuildId, ch.id));
+                        } else {
+                            ipcClient.sendCommand(ipc::makeCmdSelectChannel(view.snapshot.activeGuildId, ch.id));
+                            view.activePane = UiPane::Messages;
+                        }
+                    } else if (view.activePane == UiPane::Messages && !view.snapshot.activeChannelId.empty()) {
+                        ime.open(sys.userId(), "PSCordia - Enviar mensaje", "Escribe tu mensaje...", "", 500);
+                    }
                 }
             }
         }

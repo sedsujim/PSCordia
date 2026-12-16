@@ -183,25 +183,39 @@ void AppUi::render(const UiViewState& state) {
 
     const auto& snap = state.snapshot;
 
-    if (state.watchingVideo && videoTex_ && videoTexW_ > 0 && videoTexH_ > 0) {
+    if (state.watchingStreamRequested || snap.streamStatus == StreamStatus::Watching) {
         SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
         SDL_RenderClear(renderer_);
 
-        const float scaleX = static_cast<float>(kWidth) / static_cast<float>(videoTexW_);
-        const float scaleY = static_cast<float>(kHeight) / static_cast<float>(videoTexH_);
-        const float scale = std::min(scaleX, scaleY);
-        const int dstW = static_cast<int>(static_cast<float>(videoTexW_) * scale);
-        const int dstH = static_cast<int>(static_cast<float>(videoTexH_) * scale);
-        SDL_Rect dst { (kWidth - dstW) / 2, (kHeight - dstH) / 2, dstW, dstH };
-        SDL_RenderCopy(renderer_, videoTex_, nullptr, &dst);
+        if (state.watchingVideo && videoTex_ && videoTexW_ > 0 && videoTexH_ > 0) {
+            const float scaleX = static_cast<float>(kWidth) / static_cast<float>(videoTexW_);
+            const float scaleY = static_cast<float>(kHeight) / static_cast<float>(videoTexH_);
+            const float scale = std::min(scaleX, scaleY);
+            const int dstW = static_cast<int>(static_cast<float>(videoTexW_) * scale);
+            const int dstH = static_cast<int>(static_cast<float>(videoTexH_) * scale);
+            SDL_Rect dst { (kWidth - dstW) / 2, (kHeight - dstH) / 2, dstW, dstH };
+            SDL_RenderCopy(renderer_, videoTex_, nullptr, &dst);
+        } else {
+            drawRect(440, 400, 1040, 240, kColCard);
+            drawOutline(440, 400, 1040, 240, kColBlurple);
+            const std::string who = snap.activeStreamLabel.empty() ? std::string("Amigo") : snap.activeStreamLabel;
+            drawText("Conectando al stream de @" + who + "...", 480, 442, kColText, fontTitle_, 960);
+            drawText("Esperando primer keyframe H.264/VP8 (DAVE E2EE)...", 480, 498, kColMuted, fontRegular_, 960);
+            if (!state.bannerError.empty()) {
+                drawText(state.bannerError, 480, 540, kColRed, fontSmall_, 960);
+            }
+            drawText("[Cuadrado / Circulo] Cerrar y volver", 480, 588, kColYellow, fontSmall_, 960);
+        }
 
         SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
-        drawRect(0, 0, kWidth, 56, SDL_Color{15, 16, 20, 200});
+        drawRect(0, 0, kWidth, 48, SDL_Color{15, 16, 20, 200});
+        const std::string resTag = (state.watchingVideo && state.videoW > 0 && state.videoH > 0)
+            ? (" (" + std::to_string(state.videoW) + "x" + std::to_string(state.videoH) + ")")
+            : std::string(" (conectando...)");
         const std::string hud = "VIENDO STREAM: " +
             (snap.activeStreamLabel.empty() ? std::string("Amigo") : snap.activeStreamLabel) +
-            " (" + std::to_string(state.videoW) + "x" + std::to_string(state.videoH) +
-            ")   |   [Cuadrado] Cerrar   |   [Triangulo] Mute";
-        drawText(hud, 28, 16, kColText, fontRegular_);
+            resTag + "   |   [Cuadrado/Circulo] Salir   |   [Triangulo] Mute";
+        drawText(hud, 28, 12, kColText, fontRegular_);
         SDL_RenderPresent(renderer_);
         return;
     }
@@ -373,6 +387,40 @@ void AppUi::render(const UiViewState& state) {
     if (!state.bannerError.empty()) {
         drawRect(kChatX + 20, kTop + 16, kChatW - 40, 40, kColRed);
         drawText(state.bannerError, kChatX + 34, kTop + 24, kColText, fontSmall_);
+    }
+
+    // Overlay de Streams Disponibles [Cuadrado]
+    if (state.showStreamOverlay && !state.showLogOverlay) {
+        SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+        drawRect(300, 160, 1320, 760, SDL_Color{24, 25, 30, 245});
+        drawOutline(300, 160, 1320, 760, kColBlurple);
+        drawText("STREAMS DISPONIBLES (Pulsa [X] para pantalla completa)", 340, 192, kColText, fontTitle_, 1240);
+
+        if (snap.availableStreams.empty()) {
+            drawText("No hay streams activos detectados en este servidor.",
+                     340, 290, kColYellow, fontRegular_, 1240);
+            drawText("Si un amigo ya estaba transmitiendo, verifica que este en el mismo servidor o reinicia su stream.",
+                     340, 340, kColMuted, fontRegular_, 1240);
+            drawText("[R2] Go Live PS4   |   [Cuadrado / Circulo] Cerrar",
+                     340, 860, kColMuted, fontSmall_, 1240);
+        } else {
+            int sy = 264;
+            for (size_t i = 0; i < snap.availableStreams.size() && sy < 820; ++i) {
+                const auto& st = snap.availableStreams[i];
+                const bool isSel = (static_cast<int>(i) == state.selectedStreamIdx);
+                drawRect(340, sy, 1240, 58, isSel ? kColBlurple : kColCard);
+                if (isSel) {
+                    drawOutline(340, sy, 1240, 58, kColText);
+                }
+                const bool sameChan = (!st.channelId.empty() && st.channelId == snap.voiceChannelId);
+                const std::string rowText = "@" + (st.username.empty() ? st.userId : st.username) +
+                    (sameChan ? "   [EN TU CANAL]" : "");
+                drawText(rowText, 368, sy + 16, kColText, fontRegular_, 1180);
+                sy += 70;
+            }
+            drawText("[Arriba/Abajo] Elegir   [X] Ver en pantalla completa   [Cuadrado / Circulo] Cerrar",
+                     340, 860, kColMuted, fontSmall_, 1240);
+        }
     }
 
     // Overlay de Logs [OPTIONS]
