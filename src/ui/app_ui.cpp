@@ -280,16 +280,19 @@ void AppUi::render(const UiViewState& state) {
         drawOutline(kChatX + 40, kTop + 40, kChatW - 80, 120, kColRed);
         drawText("Error de configuracion: " + snap.configError,
                  kChatX + 60, kTop + 64, kColRed, fontRegular_, kChatW - 120);
-    } else {
+    } else if (!snap.messages.empty()) {
         int my = kHeight - 130;
         const int total = static_cast<int>(snap.messages.size());
-        const int startIdx = std::max(0, total - 1 - state.messageScrollOffset);
+        const int startIdx = std::max(0, std::min(total - 1, total - 1 - state.messageScrollOffset));
         for (int i = startIdx; i >= 0 && my > kTop + 30; --i) {
             const auto& msg = snap.messages[static_cast<size_t>(i)];
             const std::string line = msg.authorName + ": " + msg.content;
             my -= 52;
             drawText(line, kChatX + 26, my, kColText, fontRegular_, kChatW - 60);
         }
+    } else {
+        drawText("Selecciona un servidor y un canal con el D-Pad + [X]",
+                 kChatX + 40, kTop + 48, kColMuted, fontRegular_);
     }
 
     // Barra inferior de escritura (IME PS4)

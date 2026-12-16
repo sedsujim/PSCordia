@@ -140,6 +140,9 @@ int main(int /*argc*/, char* /*argv*/[]) {
                         view.snapshot.guilds.push_back(guildFromJson(item));
                     }
                 }
+                if (view.selectedGuildIdx >= static_cast<int>(view.snapshot.guilds.size())) {
+                    view.selectedGuildIdx = 0;
+                }
             } else if (evName == "channels") {
                 view.snapshot.activeGuildId = ipcEv.value("guild_id", view.snapshot.activeGuildId);
                 view.snapshot.channels.clear();
