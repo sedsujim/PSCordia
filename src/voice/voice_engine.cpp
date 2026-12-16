@@ -238,11 +238,21 @@ void VoiceEngine::gatewayLoop() {
         PSC_LOG_INFO("VOICE", "Sent Voice OP 0 Identify (max_dave=" + std::to_string(DaveSession::maxProtocolVersion()) + ")");
     }
 
+    {
+        std::lock_guard<std::mutex> lock(voiceTxMutex_);
+        voiceTxQueue_.clear();
+    }
+    rxDecodedCount_ = 0;
+    rxAeadFailCount_ = 0;
+    rxDaveFailCount_ = 0;
+
     auto lastHb = std::chrono::steady_clock::now();
 
     while (running_.load(std::memory_order_relaxed) && vws_.isConnected()) {
+        flushVoiceText();
+
         WsFrame frame;
-        const int rc = vws_.pollFrame(frame, 40);
+        const int rc = vws_.pollFrame(frame, 20);
         if (rc > 0) {
             if (frame.opcode == WsOpcode::Text) {
                 const std::string txt(frame.payload.begin(), frame.payload.end());
@@ -393,6 +403,11 @@ void VoiceEngine::handleVoiceText(const std::string& rawJson) {
                 }
             }
         }
+    } else if (op == 12) {  // Client Connect (single user_id in some gateway payloads)
+        const std::string uid = d.value("user_id", "");
+        if (!uid.empty()) {
+            dave_.addRecognizedUser(uid);
+        }
     } else if (op == 13) {  // Client Disconnect
         const std::string uid = d.value("user_id", "");
         if (!uid.empty()) {
@@ -443,9 +458,11 @@ void VoiceEngine::handleVoiceBinary(const std::vector<uint8_t>& bin) {
     const size_t payloadLen = bin.size() - 3;
 
     if (op == 25) {  // dave_mls_external_sender_package
+        PSC_LOG_INFO("DAVE", "RX OP 25 External Sender (" + std::to_string(payloadLen) + "B)");
         dave_.setExternalSender(payload, payloadLen);
         sendDaveKeyPackage();
     } else if (op == 27) {  // dave_mls_proposals
+        PSC_LOG_INFO("DAVE", "RX OP 27 Proposals (" + std::to_string(payloadLen) + "B)");
         const auto cw = dave_.processProposals(payload, payloadLen);
         if (!cw.empty()) {
             std::vector<uint8_t> out(1 + cw.size());
@@ -455,12 +472,16 @@ void VoiceEngine::handleVoiceBinary(const std::vector<uint8_t>& bin) {
         }
     } else if (op == 29 && payloadLen > 2) {  // dave_mls_announce_commit_transition
         const uint16_t transitionId = readBe16(payload);
-        if (dave_.processCommit(payload + 2, payloadLen - 2)) {
+        const bool ok = dave_.processCommit(payload + 2, payloadLen - 2);
+        PSC_LOG_INFO("DAVE", "RX OP 29 Commit transition=" + std::to_string(transitionId) + " ok=" + (ok ? "1" : "0"));
+        if (ok) {
             sendReadyForTransition(transitionId);
         }
     } else if (op == 30 && payloadLen > 2) {  // dave_mls_welcome
         const uint16_t transitionId = readBe16(payload);
-        if (dave_.processWelcome(payload + 2, payloadLen - 2)) {
+        const bool ok = dave_.processWelcome(payload + 2, payloadLen - 2);
+        PSC_LOG_INFO("DAVE", "RX OP 30 Welcome transition=" + std::to_string(transitionId) + " ok=" + (ok ? "1" : "0"));
+        if (ok) {
             sendReadyForTransition(transitionId);
         }
     }
@@ -485,6 +506,24 @@ void VoiceEngine::sendReadyForTransition(uint16_t transitionId) {
     vws_.sendText(ready.dump());
 }
 
+void VoiceEngine::enqueueVoiceText(const std::string& jsonText) {
+    std::lock_guard<std::mutex> lock(voiceTxMutex_);
+    voiceTxQueue_.push_back(jsonText);
+}
+
+void VoiceEngine::flushVoiceText() {
+    std::deque<std::string> batch;
+    {
+        std::lock_guard<std::mutex> lock(voiceTxMutex_);
+        batch.swap(voiceTxQueue_);
+    }
+    for (const auto& msg : batch) {
+        if (!vws_.sendText(msg)) {
+            break;
+        }
+    }
+}
+
 void VoiceEngine::sendSpeaking(bool speaking) {
     nlohmann::json sp = {
         {"op", 5},
@@ -494,7 +533,7 @@ void VoiceEngine::sendSpeaking(bool speaking) {
             {"ssrc", selfSsrc_}
         }}
     };
-    vws_.sendText(sp.dump());
+    enqueueVoiceText(sp.dump());
 }
 
 bool VoiceEngine::performUdpDiscovery(const std::string& serverIp,
@@ -608,11 +647,12 @@ void VoiceEngine::receiveAndDecodeUdp() {
         if (n <= 0) {
             break;
         }
-        // RTCP packets tienen PT 200..204; ignorar no-RTP o paquetes cortos
-        if (n < 12 + 16 + 4 || (buf[1] & 0x7Fu) >= 72) {
+        // RTCP packets tienen PT 200..204; Discord Opus RTP usa PT=120 (0x78 / 0xF8 con marker bit)
+        if (n < 12 + 16 + 4 || (buf[1] >= 200 && buf[1] <= 204)) {
             continue;
         }
 
+        const bool hasPadding = (buf[0] & 0x20u) != 0;
         const bool hasExt = (buf[0] & 0x10u) != 0;
         const size_t csrcCount = buf[0] & 0x0Fu;
         size_t aadLen = 12 + csrcCount * 4;
@@ -644,6 +684,10 @@ void VoiceEngine::receiveAndDecodeUdp() {
                 aadLen,
                 nonce,
                 secretKey_) != 0) {
+            if (rxAeadFailCount_ < 3) {
+                PSC_LOG_WARN("VOICE", "UDP AEAD decrypt failed len=" + std::to_string(total) + " pt=" + std::to_string(buf[1]));
+            }
+            ++rxAeadFailCount_;
             continue;
         }
 
@@ -653,6 +697,14 @@ void VoiceEngine::receiveAndDecodeUdp() {
             mediaOffset = static_cast<size_t>(extWords) * 4;
             if (mediaOffset >= plainLen) {
                 continue;
+            }
+        }
+
+        size_t mediaLen = static_cast<size_t>(plainLen) - mediaOffset;
+        if (hasPadding && mediaLen > 0) {
+            const uint8_t padBytes = plain[static_cast<size_t>(plainLen) - 1];
+            if (padBytes > 0 && padBytes < mediaLen) {
+                mediaLen -= padBytes;
             }
         }
 
@@ -667,7 +719,12 @@ void VoiceEngine::receiveAndDecodeUdp() {
         }
 
         std::vector<uint8_t> opusFrame;
-        if (!dave_.decryptOpusFrame(senderId, plain.data() + mediaOffset, static_cast<size_t>(plainLen) - mediaOffset, opusFrame)) {
+        if (!dave_.decryptOpusFrame(senderId, plain.data() + mediaOffset, mediaLen, opusFrame)) {
+            if (rxDaveFailCount_ < 5) {
+                PSC_LOG_WARN("DAVE", "Decrypt failed ssrc=" + std::to_string(ssrc) +
+                             " sender='" + senderId + "' len=" + std::to_string(mediaLen));
+            }
+            ++rxDaveFailCount_;
             continue;
         }
 
@@ -696,6 +753,11 @@ void VoiceEngine::receiveAndDecodeUdp() {
                 0);
             if (decodedSamples == Ps4Audio::kOpusFrameSamples) {
                 audio_.writePlaybackFrame48kStereo(pcmStereo);
+                ++rxDecodedCount_;
+                if (rxDecodedCount_ == 1 || (rxDecodedCount_ % 250) == 0) {
+                    PSC_LOG_INFO("VOICE", "RX audio packets decoded=" + std::to_string(rxDecodedCount_) +
+                                 " ssrc=" + std::to_string(ssrc) + " sender=" + senderId);
+                }
             }
         }
     }

@@ -52,9 +52,10 @@ bool DaveSession::init(uint16_t protocolVersion,
                        uint64_t channelId,
                        const std::string& selfUserId,
                        uint32_t selfSsrc) {
+    std::lock_guard<std::mutex> lock(mutex_);
     const std::vector<std::string> prevUsers = recognizedUsers_;
-    shutdown();
-    protocolVersion_ = protocolVersion;
+    shutdownLocked();
+    protocolVersion_.store(protocolVersion, std::memory_order_relaxed);
     selfUserId_ = selfUserId;
     selfSsrc_ = selfSsrc;
     recognizedUsers_ = prevUsers;
@@ -85,14 +86,14 @@ bool DaveSession::init(uint16_t protocolVersion,
     DAVEEncryptorHandle enc = daveEncryptorCreate();
     if (!enc) {
         PSC_LOG_ERROR("DAVE", "daveEncryptorCreate failed");
-        shutdown();
+        shutdownLocked();
         return false;
     }
     encryptor_ = enc;
     daveEncryptorAssignSsrcToCodec(enc, selfSsrc_, DAVE_CODEC_OPUS);
     daveEncryptorSetPassthroughMode(enc, false);
 
-    active_ = true;
+    active_.store(true, std::memory_order_relaxed);
     PSC_LOG_INFO("DAVE", "DAVE session initialized (v" + std::to_string(protocolVersion) + ")");
     return true;
 #else
@@ -103,6 +104,7 @@ bool DaveSession::init(uint16_t protocolVersion,
 }
 
 void DaveSession::reset() {
+    std::lock_guard<std::mutex> lock(mutex_);
 #if PSCORDIA_ENABLE_DAVE
     if (session_) {
         daveSessionReset(static_cast<DAVESessionHandle>(session_));
@@ -111,6 +113,11 @@ void DaveSession::reset() {
 }
 
 void DaveSession::shutdown() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    shutdownLocked();
+}
+
+void DaveSession::shutdownLocked() {
 #if PSCORDIA_ENABLE_DAVE
     for (auto& kv : decryptors_) {
         if (kv.second) {
@@ -129,11 +136,12 @@ void DaveSession::shutdown() {
     }
 #endif
     recognizedUsers_.clear();
-    active_ = false;
-    protocolVersion_ = 0;
+    active_.store(false, std::memory_order_relaxed);
+    protocolVersion_.store(0, std::memory_order_relaxed);
 }
 
 void DaveSession::setExternalSender(const uint8_t* data, size_t len) {
+    std::lock_guard<std::mutex> lock(mutex_);
 #if PSCORDIA_ENABLE_DAVE
     if (session_ && data && len > 0) {
         daveSessionSetExternalSender(static_cast<DAVESessionHandle>(session_), data, len);
@@ -148,6 +156,7 @@ void DaveSession::addRecognizedUser(const std::string& userId) {
     if (userId.empty()) {
         return;
     }
+    std::lock_guard<std::mutex> lock(mutex_);
     if (std::find(recognizedUsers_.begin(), recognizedUsers_.end(), userId) == recognizedUsers_.end()) {
         recognizedUsers_.push_back(userId);
     }
@@ -159,6 +168,7 @@ void DaveSession::addRecognizedUser(const std::string& userId) {
 }
 
 void DaveSession::removeRecognizedUser(const std::string& userId) {
+    std::lock_guard<std::mutex> lock(mutex_);
     recognizedUsers_.erase(
         std::remove(recognizedUsers_.begin(), recognizedUsers_.end(), userId),
         recognizedUsers_.end());
@@ -177,6 +187,7 @@ void DaveSession::removeRecognizedUser(const std::string& userId) {
 }
 
 std::vector<uint8_t> DaveSession::getMarshalledKeyPackage() {
+    std::lock_guard<std::mutex> lock(mutex_);
     std::vector<uint8_t> out;
 #if PSCORDIA_ENABLE_DAVE
     if (!session_) {
@@ -194,6 +205,7 @@ std::vector<uint8_t> DaveSession::getMarshalledKeyPackage() {
 }
 
 std::vector<uint8_t> DaveSession::processProposals(const uint8_t* data, size_t len) {
+    std::lock_guard<std::mutex> lock(mutex_);
     std::vector<uint8_t> out;
 #if PSCORDIA_ENABLE_DAVE
     if (!session_ || !data || len == 0) {
@@ -214,19 +226,36 @@ std::vector<uint8_t> DaveSession::processProposals(const uint8_t* data, size_t l
 }
 
 bool DaveSession::processCommit(const uint8_t* data, size_t len) {
+    std::lock_guard<std::mutex> lock(mutex_);
 #if PSCORDIA_ENABLE_DAVE
     if (!session_ || !data || len == 0) {
         return false;
     }
-    DAVECommitResultHandle res = daveSessionProcessCommit(static_cast<DAVESessionHandle>(session_), data, len);
+    auto sess = static_cast<DAVESessionHandle>(session_);
+    DAVECommitResultHandle res = daveSessionProcessCommit(sess, data, len);
     if (!res) {
         return false;
     }
     const bool failed = daveCommitResultIsFailed(res);
     const bool ignored = daveCommitResultIsIgnored(res);
+    if (!failed && !ignored) {
+        uint64_t* ids = nullptr;
+        size_t idCount = 0;
+        daveCommitResultGetRosterMemberIds(res, &ids, &idCount);
+        if (ids && idCount > 0) {
+            for (size_t i = 0; i < idCount; ++i) {
+                const std::string uid = std::to_string(ids[i]);
+                if (std::find(recognizedUsers_.begin(), recognizedUsers_.end(), uid) == recognizedUsers_.end()) {
+                    recognizedUsers_.push_back(uid);
+                }
+                daveSessionAddRecognizedUser(sess, uid.c_str());
+            }
+            daveFree(ids);
+        }
+    }
     daveCommitResultDestroy(res);
     if (!failed && !ignored) {
-        refreshKeyRatchets();
+        refreshKeyRatchetsLocked();
     }
     return !failed;
 #else
@@ -237,16 +266,31 @@ bool DaveSession::processCommit(const uint8_t* data, size_t len) {
 }
 
 bool DaveSession::processWelcome(const uint8_t* data, size_t len) {
+    std::lock_guard<std::mutex> lock(mutex_);
 #if PSCORDIA_ENABLE_DAVE
     if (!session_ || !data || len == 0) {
         return false;
     }
-    DAVEWelcomeResultHandle res = daveSessionProcessWelcome(static_cast<DAVESessionHandle>(session_), data, len);
+    auto sess = static_cast<DAVESessionHandle>(session_);
+    DAVEWelcomeResultHandle res = daveSessionProcessWelcome(sess, data, len);
     if (!res) {
         return false;
     }
+    uint64_t* ids = nullptr;
+    size_t idCount = 0;
+    daveWelcomeResultGetRosterMemberIds(res, &ids, &idCount);
+    if (ids && idCount > 0) {
+        for (size_t i = 0; i < idCount; ++i) {
+            const std::string uid = std::to_string(ids[i]);
+            if (std::find(recognizedUsers_.begin(), recognizedUsers_.end(), uid) == recognizedUsers_.end()) {
+                recognizedUsers_.push_back(uid);
+            }
+            daveSessionAddRecognizedUser(sess, uid.c_str());
+        }
+        daveFree(ids);
+    }
     daveWelcomeResultDestroy(res);
-    refreshKeyRatchets();
+    refreshKeyRatchetsLocked();
     return true;
 #else
     (void)data;
@@ -255,7 +299,7 @@ bool DaveSession::processWelcome(const uint8_t* data, size_t len) {
 #endif
 }
 
-void DaveSession::refreshKeyRatchets() {
+void DaveSession::refreshKeyRatchetsLocked() {
 #if PSCORDIA_ENABLE_DAVE
     if (!session_) {
         return;
@@ -297,8 +341,9 @@ bool DaveSession::encryptOpusFrame(uint32_t ssrc,
                                    const uint8_t* opusIn,
                                    size_t opusLen,
                                    std::vector<uint8_t>& outFrame) {
+    std::lock_guard<std::mutex> lock(mutex_);
 #if PSCORDIA_ENABLE_DAVE
-    if (!active_ || !encryptor_) {
+    if (!active_.load(std::memory_order_relaxed) || !encryptor_) {
         outFrame.assign(opusIn, opusIn + opusLen);
         return true;
     }
@@ -324,24 +369,52 @@ bool DaveSession::decryptOpusFrame(const std::string& senderUserId,
                                    const uint8_t* daveIn,
                                    size_t daveLen,
                                    std::vector<uint8_t>& outOpus) {
+    std::lock_guard<std::mutex> lock(mutex_);
 #if PSCORDIA_ENABLE_DAVE
-    if (!active_) {
+    if (!active_.load(std::memory_order_relaxed)) {
         outOpus.assign(daveIn, daveIn + daveLen);
         return true;
     }
-    auto it = decryptors_.find(senderUserId);
-    if (it == decryptors_.end() || !it->second) {
+
+    auto tryDecryptWith = [&](DAVEDecryptorHandle dec) -> bool {
+        if (!dec) {
+            return false;
+        }
+        const size_t maxPlain = daveDecryptorGetMaxPlaintextByteSize(dec, DAVE_MEDIA_TYPE_AUDIO, daveLen);
+        outOpus.resize(maxPlain);
+        size_t written = 0;
+        const DAVEDecryptorResultCode rc = daveDecryptorDecrypt(
+            dec, DAVE_MEDIA_TYPE_AUDIO, daveIn, daveLen, outOpus.data(), outOpus.size(), &written);
+        if (rc == DAVE_DECRYPTOR_RESULT_CODE_SUCCESS) {
+            outOpus.resize(written);
+            return true;
+        }
         return false;
+    };
+
+    if (!senderUserId.empty()) {
+        auto it = decryptors_.find(senderUserId);
+        DAVEDecryptorHandle dec = (it != decryptors_.end()) ? static_cast<DAVEDecryptorHandle>(it->second) : nullptr;
+        if (!dec && session_) {
+            auto sess = static_cast<DAVESessionHandle>(session_);
+            daveSessionAddRecognizedUser(sess, senderUserId.c_str());
+            DAVEKeyRatchetHandle r = daveSessionGetKeyRatchet(sess, senderUserId.c_str());
+            if (r) {
+                dec = daveDecryptorCreate();
+                daveDecryptorTransitionToPassthroughMode(dec, false);
+                daveDecryptorTransitionToKeyRatchet(dec, r);
+                daveKeyRatchetDestroy(r);
+                decryptors_[senderUserId] = dec;
+                PSC_LOG_INFO("DAVE", "Created lazy decryptor for user " + senderUserId);
+            }
+        }
+        return tryDecryptWith(dec);
     }
-    auto dec = static_cast<DAVEDecryptorHandle>(it->second);
-    const size_t maxPlain = daveDecryptorGetMaxPlaintextByteSize(dec, DAVE_MEDIA_TYPE_AUDIO, daveLen);
-    outOpus.resize(maxPlain);
-    size_t written = 0;
-    const DAVEDecryptorResultCode rc = daveDecryptorDecrypt(
-        dec, DAVE_MEDIA_TYPE_AUDIO, daveIn, daveLen, outOpus.data(), outOpus.size(), &written);
-    if (rc == DAVE_DECRYPTOR_RESULT_CODE_SUCCESS) {
-        outOpus.resize(written);
-        return true;
+
+    for (const auto& kv : decryptors_) {
+        if (tryDecryptWith(static_cast<DAVEDecryptorHandle>(kv.second))) {
+            return true;
+        }
     }
     return false;
 #else

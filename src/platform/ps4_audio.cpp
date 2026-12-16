@@ -67,6 +67,8 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
             kSampleRate,
             ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
         if (outHandle_ >= 0) {
+            int32_t vols[8] = { 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768 };
+            sceAudioOutSetVolume(outHandle_, 0x3, vols);
             spkOpen_.store(true);
             char buf[96];
             std::snprintf(buf, sizeof(buf), "libSceAudioOut opened (port_type=%d, 48kHz stereo)", portType);

@@ -1,7 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -27,8 +29,8 @@ public:
     void reset();
     void shutdown();
 
-    bool isActive() const { return active_; }
-    uint16_t protocolVersion() const { return protocolVersion_; }
+    bool isActive() const { return active_.load(std::memory_order_relaxed); }
+    uint16_t protocolVersion() const { return protocolVersion_.load(std::memory_order_relaxed); }
 
     void setExternalSender(const uint8_t* data, size_t len);
     void addRecognizedUser(const std::string& userId);
@@ -50,10 +52,12 @@ public:
                           std::vector<uint8_t>& outOpus);
 
 private:
-    void refreshKeyRatchets();
+    void shutdownLocked();
+    void refreshKeyRatchetsLocked();
 
-    bool active_ = false;
-    uint16_t protocolVersion_ = 0;
+    mutable std::mutex mutex_;
+    std::atomic<bool> active_{false};
+    std::atomic<uint16_t> protocolVersion_{0};
     uint32_t selfSsrc_ = 0;
     std::string selfUserId_;
     std::vector<std::string> recognizedUsers_;

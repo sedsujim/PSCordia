@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -72,6 +73,8 @@ private:
     void sendDaveKeyPackage();
     void sendReadyForTransition(uint16_t transitionId);
     void sendSpeaking(bool speaking);
+    void enqueueVoiceText(const std::string& jsonText);
+    void flushVoiceText();
 
     bool encryptAndSendAudio(const uint8_t* opusData, size_t opusLen);
     void receiveAndDecodeUdp();
@@ -114,6 +117,12 @@ private:
     std::unordered_map<uint32_t, void*> opusDecoders_;
     std::unordered_map<uint32_t, std::string> ssrcToUser_;
     std::unordered_map<std::string, VoiceSpeaker> speakers_;
+
+    std::mutex voiceTxMutex_;
+    std::deque<std::string> voiceTxQueue_;
+    uint64_t rxDecodedCount_ = 0;
+    uint64_t rxAeadFailCount_ = 0;
+    uint64_t rxDaveFailCount_ = 0;
 };
 
 }  // namespace pscordia
