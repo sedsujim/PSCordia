@@ -1,6 +1,7 @@
 #include "pscordia/discord/tls_websocket.hpp"
 #include "pscordia/core/logger.hpp"
 #include "pscordia/discord/auth_profile.hpp"
+#include "pscordia/platform/ps4_random.hpp"
 
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
@@ -33,6 +34,7 @@ struct TlsWebSocket::Impl {
         mbedtls_x509_crt_init(&cacert);
         mbedtls_ctr_drbg_init(&ctrDrbg);
         mbedtls_entropy_init(&entropy);
+        mbedtls_entropy_add_source(&entropy, &mbedtlsPs4EntropySource, nullptr, 32, MBEDTLS_ENTROPY_SOURCE_STRONG);
         initialized = true;
     }
 

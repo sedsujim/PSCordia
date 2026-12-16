@@ -1,12 +1,13 @@
 #pragma once
 
+#include "pscordia/core/thread_util.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <functional>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace pscordia {
@@ -46,7 +47,7 @@ private:
     uint16_t port_ = 41907;
     std::atomic<bool> running_{false};
     CommandHandler onCommand_;
-    std::thread thread_;
+    LargeStackThread thread_;
 
     mutable std::mutex clientsMutex_;
     std::vector<ClientConn> clients_;

@@ -62,7 +62,7 @@ bool IpcServer::start(uint16_t port, CommandHandler onCommand) {
     }
 
     running_.store(true);
-    thread_ = std::thread(&IpcServer::acceptAndPollLoop, this);
+    thread_.start([this]() { acceptAndPollLoop(); });
     PSC_LOG_INFO("IPC", "IpcServer listening on 127.0.0.1:" + std::to_string(port_));
     return true;
 }

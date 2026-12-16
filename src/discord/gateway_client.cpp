@@ -18,7 +18,7 @@ void GatewayClient::start(GatewayCallbacks callbacks) {
         return;
     }
     callbacks_ = std::move(callbacks);
-    worker_ = std::thread(&GatewayClient::runLoop, this);
+    worker_.start([this]() { runLoop(); });
 }
 
 void GatewayClient::stop() {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pscordia/core/config.hpp"
+#include "pscordia/core/thread_util.hpp"
 #include "pscordia/discord/models.hpp"
 #include "pscordia/discord/tls_websocket.hpp"
 #include "pscordia/platform/ps4_audio.hpp"
@@ -11,7 +12,6 @@
 #include <functional>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -95,8 +95,8 @@ private:
 
     TlsWebSocket vws_;
     DaveSession dave_;
-    std::thread gwThread_;
-    std::thread mediaThread_;
+    LargeStackThread gwThread_;
+    LargeStackThread mediaThread_;
 
     int udpSock_ = -1;
     uint32_t selfSsrc_ = 0;

@@ -1,5 +1,6 @@
 #include "pscordia/voice/voice_engine.hpp"
 #include "pscordia/core/logger.hpp"
+#include "pscordia/platform/ps4_random.hpp"
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -53,7 +54,7 @@ uint64_t parseSnowflake(const std::string& s) {
 
 VoiceEngine::VoiceEngine(const AppConfig& config, Ps4Audio& audio)
     : config_(config), audio_(audio) {
-    sodium_init();
+    initPs4Crypto();
 }
 
 VoiceEngine::~VoiceEngine() {
@@ -137,7 +138,7 @@ void VoiceEngine::tryStartIfReadyLocked() {
     if (callbacks_.onStatus) {
         callbacks_.onStatus(VoiceStatus::Connecting, false);
     }
-    gwThread_ = std::thread(&VoiceEngine::gatewayLoop, this);
+    gwThread_.start([this]() { gatewayLoop(); });
 }
 
 void VoiceEngine::disconnect() {
@@ -359,7 +360,7 @@ void VoiceEngine::handleVoiceText(const std::string& rawJson) {
         }
 
         if (!mediaThread_.joinable()) {
-            mediaThread_ = std::thread(&VoiceEngine::mediaLoop, this);
+            mediaThread_.start([this]() { mediaLoop(); });
         }
         PSC_LOG_INFO("VOICE", "Voice connected! dave=" + std::string(daveActive_.load() ? "ON" : "OFF"));
     } else if (op == 5) {  // Speaking

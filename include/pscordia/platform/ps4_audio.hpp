@@ -2,10 +2,11 @@
 
 #include "pscordia/core/config.hpp"
 #include "pscordia/core/spsc_ring_buffer.hpp"
+#include "pscordia/core/thread_util.hpp"
 
 #include <atomic>
 #include <cstdint>
-#include <thread>
+#include <memory>
 
 namespace pscordia {
 
@@ -19,7 +20,7 @@ public:
     static constexpr int kOpusFrameSamples = 960;   // 20 ms @ 48 kHz
     static constexpr int kHwGrainSamples = 256;     // Múltiplo requerido por libSceAudioOut/In
 
-    Ps4Audio() = default;
+    Ps4Audio();
     ~Ps4Audio();
 
     Ps4Audio(const Ps4Audio&) = delete;
@@ -53,11 +54,12 @@ private:
     float inputGain_ = 1.0f;
     float outputVolume_ = 1.0f;
 
-    std::thread captureThread_;
-    std::thread playbackThread_;
+    LargeStackThread captureThread_;
+    LargeStackThread playbackThread_;
 
-    SpscRingBuffer<int16_t, 16384> micRing_;
-    SpscRingBuffer<int16_t, 32768> playbackRing_;
+    // Reservados en heap para no saturar el stack en musl
+    std::unique_ptr<SpscRingBuffer<int16_t, 16384>> micRing_;
+    std::unique_ptr<SpscRingBuffer<int16_t, 32768>> playbackRing_;
 };
 
 }  // namespace pscordia

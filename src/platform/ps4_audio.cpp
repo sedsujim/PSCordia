@@ -8,12 +8,17 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 
 #ifdef __PS4__
 #include <orbis/AudioOut.h>
 #endif
 
 namespace pscordia {
+
+Ps4Audio::Ps4Audio()
+    : micRing_(std::make_unique<SpscRingBuffer<int16_t, 16384>>()),
+      playbackRing_(std::make_unique<SpscRingBuffer<int16_t, 32768>>()) {}
 
 Ps4Audio::~Ps4Audio() {
     shutdown();
@@ -28,14 +33,12 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
     inputGain_ = cfg.inputGain;
     outputVolume_ = cfg.outputVolume;
     muted_.store(cfg.startMuted, std::memory_order_relaxed);
-    micRing_.clear();
-    playbackRing_.clear();
+    micRing_->clear();
+    playbackRing_->clear();
 
 #ifdef __PS4__
     sceAudioOutInit();
 
-    // Orden de fallback: puerto preferido -> VOICE (2) -> BGM (1) -> MAIN (0)
-    // VOICE/BGM permiten mezclar el audio de Discord mientras hay un juego en primer plano.
     std::array<int32_t, 3> order {
         static_cast<int32_t>(cfg.outputPort),
         static_cast<int32_t>(AudioOutPortPreference::Bgm),
@@ -88,8 +91,8 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
 #endif
 
     running_.store(true);
-    captureThread_ = std::thread(&Ps4Audio::captureLoop, this);
-    playbackThread_ = std::thread(&Ps4Audio::playbackLoop, this);
+    captureThread_.start([this]() { captureLoop(); }, 512u * 1024u);
+    playbackThread_.start([this]() { playbackLoop(); }, 512u * 1024u);
     return true;
 }
 
@@ -120,10 +123,10 @@ void Ps4Audio::shutdown() {
 }
 
 bool Ps4Audio::readMicFrame48kMono(int16_t* dst960) {
-    if (!dst960 || micRing_.availableRead() < static_cast<size_t>(kOpusFrameSamples)) {
+    if (!dst960 || micRing_->availableRead() < static_cast<size_t>(kOpusFrameSamples)) {
         return false;
     }
-    micRing_.pop(dst960, kOpusFrameSamples);
+    micRing_->pop(dst960, kOpusFrameSamples);
     return true;
 }
 
@@ -132,7 +135,7 @@ bool Ps4Audio::writePlaybackFrame48kStereo(const int16_t* src960Stereo) {
         return false;
     }
     constexpr size_t stereoSamples = static_cast<size_t>(kOpusFrameSamples) * 2;
-    return playbackRing_.push(src960Stereo, stereoSamples) == stereoSamples;
+    return playbackRing_->push(src960Stereo, stereoSamples) == stereoSamples;
 }
 
 void Ps4Audio::setMuted(bool muted) {
@@ -178,7 +181,7 @@ void Ps4Audio::captureLoop() {
             micRms_.store(rms, std::memory_order_relaxed);
         }
 
-        micRing_.push(grain, kHwGrainSamples);
+        micRing_->push(grain, kHwGrainSamples);
     }
 }
 
@@ -187,8 +190,8 @@ void Ps4Audio::playbackLoop() {
 
     while (running_.load(std::memory_order_relaxed)) {
         constexpr size_t stereoCount = static_cast<size_t>(kHwGrainSamples) * 2;
-        if (playbackRing_.availableRead() >= stereoCount) {
-            playbackRing_.pop(grainStereo, stereoCount);
+        if (playbackRing_->availableRead() >= stereoCount) {
+            playbackRing_->pop(grainStereo, stereoCount);
             if (outputVolume_ != 1.0f) {
                 for (size_t i = 0; i < stereoCount; ++i) {
                     float s = static_cast<float>(grainStereo[i]) * outputVolume_;

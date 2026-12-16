@@ -1,8 +1,9 @@
 #pragma once
 
+#include "pscordia/core/thread_util.hpp"
+
 #include <atomic>
 #include <cstdint>
-#include <thread>
 
 namespace pscordia {
 
@@ -29,7 +30,7 @@ private:
     std::atomic<bool> running_{false};
     int32_t userId_ = 0;
     bool manageAudio_ = true;
-    std::thread worker_;
+    LargeStackThread worker_;
 };
 
 }  // namespace pscordia

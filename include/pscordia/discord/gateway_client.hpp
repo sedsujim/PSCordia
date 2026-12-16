@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pscordia/core/config.hpp"
+#include "pscordia/core/thread_util.hpp"
 #include "pscordia/discord/auth_profile.hpp"
 #include "pscordia/discord/models.hpp"
 #include "pscordia/discord/tls_websocket.hpp"
@@ -10,7 +11,6 @@
 #include <functional>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace pscordia {
@@ -57,7 +57,7 @@ private:
 
     TlsWebSocket ws_;
     std::atomic<bool> running_{false};
-    std::thread worker_;
+    LargeStackThread worker_;
 
     std::mutex txMutex_;
     std::deque<std::string> txQueue_;

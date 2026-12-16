@@ -7,12 +7,15 @@
 #include "pscordia/ipc/ipc_protocol.hpp"
 #include "pscordia/ipc/ipc_server.hpp"
 #include "pscordia/platform/ps4_audio.hpp"
+#include "pscordia/platform/ps4_random.hpp"
 #include "pscordia/voice/dave_session.hpp"
 #include "pscordia/voice/voice_engine.hpp"
 
 #include <chrono>
 #include <deque>
+#include <memory>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 
 namespace pscordia {
@@ -36,7 +39,10 @@ bool DaemonRuntime::start(int32_t userId, bool manageAudio) {
     }
     userId_ = userId;
     manageAudio_ = manageAudio;
-    worker_ = std::thread(&DaemonRuntime::runLoop, this);
+    if (!worker_.start([this]() { runLoop(); })) {
+        running_.store(false);
+        return false;
+    }
     return true;
 }
 
@@ -50,6 +56,8 @@ void DaemonRuntime::stop() {
 }
 
 void DaemonRuntime::runLoop() {
+    initPs4Crypto();
+
     AppConfig config;
     std::string loadedPath;
     std::string cfgErr;
@@ -63,22 +71,23 @@ void DaemonRuntime::runLoop() {
         PSC_LOG_INFO("DAEMON", "Loaded config from " + loadedPath);
     }
 
-    Ps4Audio audio;
+    auto audio = std::make_unique<Ps4Audio>();
     if (manageAudio_) {
-        audio.init(userId_, config.audio);
+        audio->init(userId_, config.audio);
     }
 
-    RestClient rest(config);
-    VoiceEngine voice(config, audio);
-    GatewayClient gateway(config);
-    IpcServer ipcServer;
+    PSC_LOG_INFO("DAEMON", "Initializing RestClient / VoiceEngine / Gateway / IpcServer...");
+    auto rest = std::make_unique<RestClient>(config);
+    auto voice = std::make_unique<VoiceEngine>(config, *audio);
+    auto gateway = std::make_unique<GatewayClient>(config);
+    auto ipcServer = std::make_unique<IpcServer>();
 
     std::mutex stateMutex;
     DaemonStateSnapshot state;
     state.configLoaded = configOk;
     state.configError = cfgErr;
     state.daveEnabled = DaveSession::isCompiledWithDave();
-    state.micMuted = audio.isMuted();
+    state.micMuted = audio->isMuted();
 
     std::unordered_map<std::string, std::vector<Channel>> channelCache;
     std::unordered_map<std::string, std::vector<Message>> messageCache;
@@ -88,17 +97,17 @@ void DaemonRuntime::runLoop() {
 
     auto buildSnapshotLocked = [&]() -> DaemonStateSnapshot {
         DaemonStateSnapshot s = state;
-        s.micRms = audio.currentMicRms();
-        s.micMuted = audio.isMuted();
-        s.daveActive = voice.isDaveActive();
+        s.micRms = audio->currentMicRms();
+        s.micMuted = audio->isMuted();
+        s.daveActive = voice->isDaveActive();
         s.recentLogs = Logger::instance().recentLines(60);
         return s;
     };
 
-    voice.setCallbacks(VoiceCallbacks{
+    voice->setCallbacks(VoiceCallbacks{
         [&](VoiceStatus vst, bool daveAct) {
             std::string gid, cid, cname;
-            const bool muted = audio.isMuted();
+            const bool muted = audio->isMuted();
             {
                 std::lock_guard<std::mutex> lk(stateMutex);
                 state.voiceStatus = vst;
@@ -112,14 +121,14 @@ void DaemonRuntime::runLoop() {
                     state.voiceChannelName.clear();
                 }
             }
-            ipcServer.broadcast(ipc::makeEventVoiceStatus(vst, gid, cid, cname, muted, daveAct));
+            ipcServer->broadcast(ipc::makeEventVoiceStatus(vst, gid, cid, cname, muted, daveAct));
         },
         [&](const std::vector<VoiceSpeaker>& spk) {
             {
                 std::lock_guard<std::mutex> lk(stateMutex);
                 state.speakers = spk;
             }
-            ipcServer.broadcast(ipc::makeEventVoiceSpeakers(spk, audio.currentMicRms()));
+            ipcServer->broadcast(ipc::makeEventVoiceSpeakers(spk, audio->currentMicRms()));
         }
     });
 
@@ -132,13 +141,13 @@ void DaemonRuntime::runLoop() {
                     state.gatewayStatus = st;
                     selfCopy = state.selfUser;
                 }
-                ipcServer.broadcast(ipc::makeEventGatewayStatus(st, &selfCopy));
+                ipcServer->broadcast(ipc::makeEventGatewayStatus(st, &selfCopy));
             },
             [&](const UserSelf& self, const std::vector<Guild>& gwGuilds) {
                 std::vector<Guild> finalGuilds = gwGuilds;
                 if (finalGuilds.empty()) {
                     std::string err;
-                    rest.getGuilds(finalGuilds, err);
+                    rest->getGuilds(finalGuilds, err);
                 }
                 {
                     std::lock_guard<std::mutex> lk(stateMutex);
@@ -146,8 +155,8 @@ void DaemonRuntime::runLoop() {
                     state.guilds = finalGuilds;
                     state.gatewayStatus = ConnectionStatus::Connected;
                 }
-                ipcServer.broadcast(ipc::makeEventGatewayStatus(ConnectionStatus::Connected, &self));
-                ipcServer.broadcast(ipc::makeEventGuilds(finalGuilds));
+                ipcServer->broadcast(ipc::makeEventGatewayStatus(ConnectionStatus::Connected, &self));
+                ipcServer->broadcast(ipc::makeEventGuilds(finalGuilds));
             },
             [&](const Message& msg) {
                 bool isActiveChan = false;
@@ -164,26 +173,26 @@ void DaemonRuntime::runLoop() {
                     }
                 }
                 if (isActiveChan) {
-                    ipcServer.broadcast(ipc::makeEventMessageCreate(msg));
+                    ipcServer->broadcast(ipc::makeEventMessageCreate(msg));
                 }
             },
             [&](const std::string& gid, const std::string& cid, const std::string& uid, const std::string& sid) {
-                voice.onVoiceStateUpdate(gid, cid, uid, sid);
+                voice->onVoiceStateUpdate(gid, cid, uid, sid);
             },
             [&](const std::string& gid, const std::string& ep, const std::string& tok) {
-                voice.onVoiceServerUpdate(gid, ep, tok);
+                voice->onVoiceServerUpdate(gid, ep, tok);
             },
             [&](const std::string& errMsg) {
-                ipcServer.broadcast(ipc::makeEventError(errMsg));
+                ipcServer->broadcast(ipc::makeEventError(errMsg));
             }
         };
     };
 
     if (configOk) {
-        gateway.start(wireGatewayCallbacks());
+        gateway->start(wireGatewayCallbacks());
     }
 
-    ipcServer.start(config.ipcPort, [&](int clientFd, const nlohmann::json& cmd) {
+    ipcServer->start(config.ipcPort, [&](int clientFd, const nlohmann::json& cmd) {
         std::lock_guard<std::mutex> lk(taskMutex);
         taskQueue.push_back(DaemonTask{clientFd, cmd});
     });
@@ -201,7 +210,7 @@ void DaemonRuntime::runLoop() {
             const std::string cmd = t.cmd.value("cmd", "");
             if (cmd == "get_state") {
                 std::lock_guard<std::mutex> lk(stateMutex);
-                ipcServer.sendTo(t.clientFd, ipc::makeEventStateSnapshot(buildSnapshotLocked()));
+                ipcServer->sendTo(t.clientFd, ipc::makeEventStateSnapshot(buildSnapshotLocked()));
             } else if (cmd == "select_guild") {
                 const std::string gid = t.cmd.value("guild_id", "");
                 if (gid.empty()) continue;
@@ -218,7 +227,7 @@ void DaemonRuntime::runLoop() {
                     }
                 }
                 if (!ok) {
-                    ok = rest.getGuildChannels(gid, chans, err);
+                    ok = rest->getGuildChannels(gid, chans, err);
                 }
                 if (ok) {
                     {
@@ -227,9 +236,9 @@ void DaemonRuntime::runLoop() {
                         state.activeGuildId = gid;
                         state.channels = chans;
                     }
-                    ipcServer.broadcast(ipc::makeEventChannels(gid, chans));
+                    ipcServer->broadcast(ipc::makeEventChannels(gid, chans));
                 } else {
-                    ipcServer.sendTo(t.clientFd, ipc::makeEventError(err));
+                    ipcServer->sendTo(t.clientFd, ipc::makeEventError(err));
                 }
             } else if (cmd == "select_channel") {
                 const std::string gid = t.cmd.value("guild_id", "");
@@ -238,7 +247,7 @@ void DaemonRuntime::runLoop() {
 
                 std::vector<Message> msgs;
                 std::string err;
-                if (rest.getChannelMessages(cid, 30, msgs, err)) {
+                if (rest->getChannelMessages(cid, 30, msgs, err)) {
                     {
                         std::lock_guard<std::mutex> lk(stateMutex);
                         if (!gid.empty()) state.activeGuildId = gid;
@@ -246,17 +255,17 @@ void DaemonRuntime::runLoop() {
                         messageCache[cid] = msgs;
                         state.messages = msgs;
                     }
-                    ipcServer.broadcast(ipc::makeEventMessages(cid, msgs));
+                    ipcServer->broadcast(ipc::makeEventMessages(cid, msgs));
                 } else {
-                    ipcServer.sendTo(t.clientFd, ipc::makeEventError(err));
+                    ipcServer->sendTo(t.clientFd, ipc::makeEventError(err));
                 }
             } else if (cmd == "send_message") {
                 const std::string cid = t.cmd.value("channel_id", "");
                 const std::string content = t.cmd.value("content", "");
                 std::string err;
                 if (!cid.empty() && !content.empty()) {
-                    if (!rest.sendMessage(cid, content, err)) {
-                        ipcServer.sendTo(t.clientFd, ipc::makeEventError("No se pudo enviar mensaje: " + err));
+                    if (!rest->sendMessage(cid, content, err)) {
+                        ipcServer->sendTo(t.clientFd, ipc::makeEventError("No se pudo enviar mensaje: " + err));
                     }
                 }
             } else if (cmd == "join_voice") {
@@ -277,9 +286,9 @@ void DaemonRuntime::runLoop() {
                         state.voiceChannelName = cname;
                         state.voiceStatus = VoiceStatus::Connecting;
                     }
-                    gateway.sendVoiceStateUpdate(gid, cid, audio.isMuted(), false);
-                    ipcServer.broadcast(ipc::makeEventVoiceStatus(
-                        VoiceStatus::Connecting, gid, cid, cname, audio.isMuted(), voice.isDaveActive()));
+                    gateway->sendVoiceStateUpdate(gid, cid, audio->isMuted(), false);
+                    ipcServer->broadcast(ipc::makeEventVoiceStatus(
+                        VoiceStatus::Connecting, gid, cid, cname, audio->isMuted(), voice->isDaveActive()));
                 }
             } else if (cmd == "leave_voice") {
                 std::string gid;
@@ -288,12 +297,12 @@ void DaemonRuntime::runLoop() {
                     gid = state.voiceGuildId;
                 }
                 if (!gid.empty()) {
-                    gateway.sendVoiceStateUpdate(gid, "", audio.isMuted(), false);
+                    gateway->sendVoiceStateUpdate(gid, "", audio->isMuted(), false);
                 }
-                voice.disconnect();
+                voice->disconnect();
             } else if (cmd == "set_mute") {
                 const bool muted = t.cmd.value("muted", false);
-                audio.setMuted(muted);
+                audio->setMuted(muted);
                 std::string gid, cid, cname;
                 VoiceStatus vst = VoiceStatus::Disconnected;
                 {
@@ -305,37 +314,37 @@ void DaemonRuntime::runLoop() {
                     vst = state.voiceStatus;
                 }
                 if (!gid.empty() && !cid.empty()) {
-                    gateway.sendVoiceStateUpdate(gid, cid, muted, false);
+                    gateway->sendVoiceStateUpdate(gid, cid, muted, false);
                 }
-                ipcServer.broadcast(ipc::makeEventVoiceStatus(
-                    vst, gid, cid, cname, muted, voice.isDaveActive()));
+                ipcServer->broadcast(ipc::makeEventVoiceStatus(
+                    vst, gid, cid, cname, muted, voice->isDaveActive()));
             } else if (cmd == "reload_config") {
                 AppConfig newCfg;
                 std::string path, err;
                 if (loadConfigWithFallback(newCfg, path, err)) {
                     config = newCfg;
-                    rest.updateConfig(config);
-                    voice.updateConfig(config);
-                    gateway.stop();
-                    gateway.start(wireGatewayCallbacks());
+                    rest->updateConfig(config);
+                    voice->updateConfig(config);
+                    gateway->stop();
+                    gateway->start(wireGatewayCallbacks());
                     std::lock_guard<std::mutex> lk(stateMutex);
                     state.configLoaded = true;
                     state.configError.clear();
-                    ipcServer.broadcast(ipc::makeEventStateSnapshot(buildSnapshotLocked()));
+                    ipcServer->broadcast(ipc::makeEventStateSnapshot(buildSnapshotLocked()));
                 } else {
-                    ipcServer.sendTo(t.clientFd, ipc::makeEventError(err));
+                    ipcServer->sendTo(t.clientFd, ipc::makeEventError(err));
                 }
             } else if (cmd == "get_logs") {
-                ipcServer.sendTo(t.clientFd, ipc::makeEventLogs(Logger::instance().recentLines(60)));
+                ipcServer->sendTo(t.clientFd, ipc::makeEventLogs(Logger::instance().recentLines(60)));
             }
         }
 
         const auto now = std::chrono::steady_clock::now();
-        if (ipcServer.clientCount() > 0 &&
+        if (ipcServer->clientCount() > 0 &&
             std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTelemetry).count() >= 150) {
             lastTelemetry = now;
-            if (voice.status() == VoiceStatus::Connected) {
-                ipcServer.broadcast(ipc::makeEventVoiceSpeakers(voice.speakers(), audio.currentMicRms()));
+            if (voice->status() == VoiceStatus::Connected) {
+                ipcServer->broadcast(ipc::makeEventVoiceSpeakers(voice->speakers(), audio->currentMicRms()));
             }
         }
 
@@ -343,11 +352,11 @@ void DaemonRuntime::runLoop() {
     }
 
     PSC_LOG_INFO("DAEMON", "DaemonRuntime stopping...");
-    ipcServer.stop();
-    voice.disconnect();
-    gateway.stop();
+    ipcServer->stop();
+    voice->disconnect();
+    gateway->stop();
     if (manageAudio_) {
-        audio.shutdown();
+        audio->shutdown();
     }
 }
 
