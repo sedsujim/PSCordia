@@ -14,11 +14,9 @@
 
 #ifdef __PS4__
 #include <orbis/Sysmodule.h>
+#include <orbis/libkernel.h>
 #include <unistd.h>
 extern "C" {
-// Carga dinámica en runtime para evitar DT_NEEDED hacia libSceRandom.so en daemons del sistema (gdd).
-int32_t sceKernelLoadStartModule(const char* name, size_t args, const void* argp, uint32_t flags, void* opt, int32_t* res);
-int32_t sceKernelDlsym(int32_t handle, const char* symbol, void** addrp);
 long __real_sysconf(int name);
 long __wrap_sysconf(int name) {
     if (name == _SC_PAGESIZE || name == _SC_PAGE_SIZE) {
@@ -128,7 +126,8 @@ void initPs4Crypto() {
         PSC_LOG_INFO("CRYPTO", "initPs4Crypto() enter");
 #ifdef __PS4__
         const int32_t modRc = sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM);
-        const int32_t rndHandle = sceKernelLoadStartModule("/system/common/lib/libSceRandom.sprx", 0, nullptr, 0, nullptr, nullptr);
+        const int32_t rndHandle = static_cast<int32_t>(
+            sceKernelLoadStartModule("/system/common/lib/libSceRandom.sprx", 0, nullptr, 0, nullptr, nullptr));
         void* sym = nullptr;
         if (rndHandle >= 0 && sceKernelDlsym(rndHandle, "sceRandomGetRandomNumber", &sym) == 0 && sym) {
             gSceRandomFn.store(reinterpret_cast<SceRandomFn>(sym), std::memory_order_release);

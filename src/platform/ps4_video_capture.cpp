@@ -13,10 +13,7 @@
 #include <vector>
 
 #ifdef __PS4__
-extern "C" {
-int32_t sceKernelLoadStartModule(const char* name, size_t args, const void* argp, uint32_t flags, void* opt, int32_t* res);
-int32_t sceKernelDlsym(int32_t handle, const char* symbol, void** addrp);
-}
+#include <orbis/libkernel.h>
 #endif
 
 namespace pscordia {
@@ -176,9 +173,9 @@ bool Ps4VideoCapture::runAvcapBackend() {
     using ReadVideoFn = int (*)(void*, void*, size_t, void*, int);
     using SetInfoFn = int (*)(void*, unsigned, const void*, size_t);
 
-    int32_t mod = sceKernelLoadStartModule("/system/common/lib/libSceAvcap.sprx", 0, nullptr, 0, nullptr, nullptr);
+    int32_t mod = static_cast<int32_t>(sceKernelLoadStartModule("/system/common/lib/libSceAvcap.sprx", 0, nullptr, 0, nullptr, nullptr));
     if (mod < 0) {
-        mod = sceKernelLoadStartModule("libSceAvcap.sprx", 0, nullptr, 0, nullptr, nullptr);
+        mod = static_cast<int32_t>(sceKernelLoadStartModule("libSceAvcap.sprx", 0, nullptr, 0, nullptr, nullptr));
     }
     if (mod < 0) {
         char buf[96];
