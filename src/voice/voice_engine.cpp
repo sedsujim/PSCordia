@@ -143,19 +143,24 @@ void VoiceEngine::onVoiceStateUpdate(const std::string& guildId,
         return;
     }
 
+    bool started = false;
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
         guildId_ = guildId;
         channelId_ = channelId;
         selfUserId_ = selfUserId;
         sessionId_ = sessionId;
-        tryStartIfReadyLocked();
+        started = tryStartIfReadyLocked();
+    }
+    if (started && callbacks_.onStatus) {
+        callbacks_.onStatus(VoiceStatus::Connecting, false);
     }
 }
 
 void VoiceEngine::onVoiceServerUpdate(const std::string& guildId,
                                       const std::string& endpoint,
                                       const std::string& token) {
+    bool started = false;
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
         if (!guildId_.empty() && guildId_ != guildId) {
@@ -164,24 +169,25 @@ void VoiceEngine::onVoiceServerUpdate(const std::string& guildId,
         guildId_ = guildId;
         endpoint_ = endpoint;
         voiceToken_ = token;
-        tryStartIfReadyLocked();
+        started = tryStartIfReadyLocked();
+    }
+    if (started && callbacks_.onStatus) {
+        callbacks_.onStatus(VoiceStatus::Connecting, false);
     }
 }
 
-void VoiceEngine::tryStartIfReadyLocked() {
+bool VoiceEngine::tryStartIfReadyLocked() {
     if (sessionId_.empty() || endpoint_.empty() || voiceToken_.empty() || selfUserId_.empty()) {
-        return;
+        return false;
     }
     if (running_.load()) {
-        return;
+        return false;
     }
 
     running_.store(true);
     status_.store(VoiceStatus::Connecting);
-    if (callbacks_.onStatus) {
-        callbacks_.onStatus(VoiceStatus::Connecting, false);
-    }
     gwThread_.start([this]() { gatewayLoop(); });
+    return true;
 }
 
 void VoiceEngine::disconnect() {

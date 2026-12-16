@@ -8,6 +8,7 @@
 #include "pscordia/ipc/ipc_server.hpp"
 #include "pscordia/ipc/video_frame_bridge.hpp"
 #include "pscordia/platform/ps4_audio.hpp"
+#include "pscordia/platform/ps4_game_tracker.hpp"
 #include "pscordia/platform/ps4_random.hpp"
 #include "pscordia/voice/dave_session.hpp"
 #include "pscordia/voice/stream_engine.hpp"
@@ -100,6 +101,9 @@ void DaemonRuntime::runLoop() {
     std::mutex stateMutex;
     DaemonStateSnapshot state;
     std::string voiceSessionId;
+    ActiveGameInfo activeGame;
+    Ps4GameTracker gameTracker;
+    gameTracker.init();
     state.configLoaded = configOk;
     state.configError = cfgErr;
     state.daveEnabled = DaveSession::isCompiledWithDave();
@@ -270,14 +274,19 @@ void DaemonRuntime::runLoop() {
                     std::string err;
                     rest->getGuilds(finalGuilds, err);
                 }
+                ActiveGameInfo curGame;
                 {
                     std::lock_guard<std::mutex> lk(stateMutex);
                     state.selfUser = self;
                     state.guilds = finalGuilds;
                     state.gatewayStatus = ConnectionStatus::Connected;
+                    curGame = activeGame;
                 }
                 ipcServer->broadcast(ipc::makeEventGatewayStatus(ConnectionStatus::Connected, &self));
                 ipcServer->broadcast(ipc::makeEventGuilds(finalGuilds));
+                if (!curGame.name.empty()) {
+                    gateway->sendPresenceUpdate(curGame.name, curGame.applicationId, curGame.startEpochMs);
+                }
             },
             [&](const Message& msg) {
                 bool isActiveChan = false;
@@ -405,6 +414,7 @@ void DaemonRuntime::runLoop() {
 
     PSC_LOG_INFO("DAEMON", "DaemonRuntime entering main event loop");
     auto lastTelemetry = std::chrono::system_clock::now();
+    auto lastGamePoll = lastTelemetry - std::chrono::seconds(5);
 
     while (running_.load(std::memory_order_relaxed)) {
         std::deque<DaemonTask> batch;
@@ -635,6 +645,10 @@ void DaemonRuntime::runLoop() {
                 }
             } else if (cmd == "get_logs") {
                 ipcServer->sendTo(t.clientFd, ipc::makeEventLogs(Logger::instance().recentLines(60)));
+            } else if (cmd == "shutdown_daemon") {
+                PSC_LOG_INFO("DAEMON", "Received shutdown_daemon command; exiting cleanly");
+                running_.store(false);
+                break;
             }
         }
 
@@ -652,6 +666,36 @@ void DaemonRuntime::runLoop() {
                     state.speakers = mergedSpk;
                 }
                 ipcServer->broadcast(ipc::makeEventVoiceSpeakers(mergedSpk, audio->currentMicRms(), voice->currentRxRms()));
+            }
+        }
+
+        const auto gameElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastGamePoll).count();
+        if (gameElapsedMs < 0) {
+            lastGamePoll = now;
+        } else if (gameElapsedMs >= 5000) {
+            lastGamePoll = now;
+            const int64_t nowEpochMs = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+            ActiveGameInfo curGame;
+            if (gameTracker.poll(nowEpochMs, curGame)) {
+                bool gwConnected = false;
+                {
+                    std::lock_guard<std::mutex> lk(stateMutex);
+                    activeGame = curGame;
+                    gwConnected = (state.gatewayStatus == ConnectionStatus::Connected);
+                }
+                if (!curGame.name.empty()) {
+                    PSC_LOG_INFO("PRESENCE", "Active PS4 game: " + curGame.name +
+                                             " (title_id=" + curGame.titleId +
+                                             ", app_id=" + (curGame.applicationId.empty() ? std::string("none") : curGame.applicationId) + ")");
+                    if (gwConnected) {
+                        gateway->sendPresenceUpdate(curGame.name, curGame.applicationId, curGame.startEpochMs);
+                    }
+                } else {
+                    PSC_LOG_INFO("PRESENCE", "No active PS4 game -> clearing Discord presence");
+                    if (gwConnected) {
+                        gateway->clearPresence();
+                    }
+                }
             }
         }
 

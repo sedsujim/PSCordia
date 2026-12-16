@@ -558,14 +558,15 @@ void AppUi::render(const UiViewState& state, const AvatarCache* avatars) {
     drawText(std::string("Discord: ") + connectionStatusLabel(snap.gatewayStatus), 492, 16, kColText, fontSmall_);
 
     if (!snap.selfUser.username.empty()) {
-        const std::string who = snap.selfUser.globalName.empty() ? snap.selfUser.username : snap.selfUser.globalName;
-        drawText("Usuario: @" + who, 760, 16, kColMuted, fontSmall_);
+        std::string who = snap.selfUser.globalName.empty() ? snap.selfUser.username : snap.selfUser.globalName;
+        if (who.size() > 16) who = who.substr(0, 15) + ".";
+        drawText("@" + who, 725, 16, kColMuted, fontSmall_);
     }
 
     const std::string controlsHint = (snap.voiceStatus != VoiceStatus::Disconnected)
-        ? "[L1/R1] Panel  [X] Sel/Esc  [Tri] Mute  [Cuad] Streams  [L2] Vista Voz  [Circ] Salir Voz  [OPT] Logs"
-        : "[L1/R1] Panel  [X] Sel/Esc  [Tri] Mute  [Cuad] Ver Stream  [R2] Go Live  [Circ] Salir Voz  [OPT] Logs";
-    drawText(controlsHint, 900, 24, kColMuted, fontSmall_);
+        ? "[L1/R1] Panel  [X] Sel  [Tri] Mute  [Cuad] Streams  [L2] Vista Voz  [Circ] Salir  [OPT] Logs"
+        : "[L1/R1] Panel  [X] Sel  [Tri] Mute  [Cuad] Stream  [R2] Go Live  [Circ] Salir  [OPT] Logs";
+    drawText(controlsHint, 935, 16, kColMuted, fontSmall_);
 
     // 2. Columnas principales (y = 72..1080)
     constexpr int kTop = 72;

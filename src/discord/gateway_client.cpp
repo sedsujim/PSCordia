@@ -102,6 +102,53 @@ void GatewayClient::sendStreamSetPaused(const std::string& streamKey, bool pause
     enqueueOutbound(payload.dump());
 }
 
+void GatewayClient::sendPresenceUpdate(const std::string& gameName,
+                                         const std::string& applicationId,
+                                         int64_t startEpochMs) {
+    if (gameName.empty()) {
+        clearPresence();
+        return;
+    }
+
+    nlohmann::json activity = {
+        {"name", gameName},
+        {"type", 0},
+        {"platform", "desktop"},
+        {"timestamps", {{"start", startEpochMs}}},
+        {"created_at", startEpochMs}
+    };
+    if (!applicationId.empty()) {
+        activity["application_id"] = applicationId;
+    }
+
+    nlohmann::json payload = {
+        {"op", 3},
+        {"d", {
+            {"since", nullptr},
+            {"activities", nlohmann::json::array({activity})},
+            {"status", "online"},
+            {"afk", false}
+        }}
+    };
+    enqueueOutbound(payload.dump());
+    PSC_LOG_INFO("GW", "Sent OP 3 Presence: " + gameName +
+                       " (app_id=" + (applicationId.empty() ? std::string("none") : applicationId) + ")");
+}
+
+void GatewayClient::clearPresence() {
+    nlohmann::json payload = {
+        {"op", 3},
+        {"d", {
+            {"since", nullptr},
+            {"activities", nlohmann::json::array()},
+            {"status", "online"},
+            {"afk", false}
+        }}
+    };
+    enqueueOutbound(payload.dump());
+    PSC_LOG_INFO("GW", "Cleared OP 3 Presence");
+}
+
 void GatewayClient::runLoop() {
     PSC_LOG_INFO("GW", "GatewayClient runLoop started");
     try {

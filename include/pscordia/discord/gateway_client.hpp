@@ -68,6 +68,10 @@ public:
     void sendStreamDelete(const std::string& streamKey);
     void sendStreamWatch(const std::string& streamKey);
     void sendStreamSetPaused(const std::string& streamKey, bool paused);
+    void sendPresenceUpdate(const std::string& gameName,
+                            const std::string& applicationId,
+                            int64_t startEpochMs);
+    void clearPresence();
 
 private:
     void runLoop();

@@ -65,7 +65,7 @@ public:
     float currentRxRms() const { return rxRms_.load(std::memory_order_relaxed); }
 
 private:
-    void tryStartIfReadyLocked();
+    bool tryStartIfReadyLocked();
     void stopThreads();
     void gatewayLoop();
     void mediaLoop();

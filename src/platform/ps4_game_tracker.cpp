@@ -1,0 +1,580 @@
+#include "pscordia/platform/ps4_game_tracker.hpp"
+#include "pscordia/core/config.hpp"
+#include "pscordia/core/logger.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <vector>
+
+#ifdef __PS4__
+#include <orbis/libkernel.h>
+#endif
+
+namespace pscordia {
+
+namespace {
+
+constexpr const char* kGamesOverridePath = "/data/pscordia/games.json";
+constexpr const char* kPlaytimePath = "/data/pscordia/playtime.json";
+
+struct DetectableGameEntry {
+    const char* matchKey;
+    const char* canonicalName;
+    const char* applicationId;
+};
+
+// IDs oficiales verificados contra Discord /api/v10/applications/detectable.
+// Ordenados de patrón más específico a más general para evitar falsos positivos.
+constexpr DetectableGameEntry kDetectableGames[] = {
+    {"elden ring nightreign", "ELDEN RING NIGHTREIGN", "1377783621775130694"},
+    {"elden ring", "ELDEN RING", "1402418436809953330"},
+    {"bloodborne", "Bloodborne", "1440139778141196421"},
+    {"dark souls iii", "DARK SOULS III", "359509500199436288"},
+    {"dark souls 3", "DARK SOULS III", "359509500199436288"},
+    {"dark souls ii", "DARK SOULS II: Scholar of the First Sin", "363426741269692416"},
+    {"dark souls 2", "DARK SOULS II: Scholar of the First Sin", "363426741269692416"},
+    {"sekiro", "Sekiro: Shadows Die Twice", "1402416796874834143"},
+    {"grand theft auto v", "Grand Theft Auto V Legacy", "1402418714716143646"},
+    {"gta v", "Grand Theft Auto V Legacy", "1402418714716143646"},
+    {"red dead redemption 2", "Red Dead Redemption 2", "1402418648332898466"},
+    {"minecraft dungeons", "Minecraft Dungeons", "1124352351269048370"},
+    {"minecraft legends", "MINECRAFT: Legends", "1124356402102685828"},
+    {"fortnite", "Fortnite", "1402418703554842694"},
+    {"rocket league", "Rocket League", "356877880938070016"},
+    {"brawlhalla", "Brawlhalla", "356944273133928458"},
+    {"little nightmares ii", "Little Nightmares II", "1124352224613642252"},
+    {"little nightmares 2", "Little Nightmares II", "1124352224613642252"},
+    {"little nightmares", "Little Nightmares", "455788266860445696"},
+    {"hollow knight silksong", "Hollow Knight: Silksong", "1413176957381771337"},
+    {"hollow knight", "Hollow Knight", "363431029484027904"},
+    {"god of war ragnarok", "God of War Ragnarök", "1286371274003841115"},
+    {"god of war", "God of War", "1124351711486689290"},
+    {"witcher 3", "The Witcher 3: Wild Hunt", "359510249486417920"},
+    {"cyberpunk 2077", "Cyberpunk 2077", "787443973538971748"},
+    {"resident evil 7", "Resident Evil 7: Biohazard", "443160369192632330"},
+    {"resident evil 5", "Resident Evil 5", "451539402896703490"},
+    {"persona 5 royal", "Persona 5 Royal", "1207749542183960657"},
+    {"persona 5 tactica", "Persona 5 Tactica", "1175888244785807520"},
+    {"monster hunter world", "Monster Hunter: World", "477152881196269569"},
+    {"monster hunter rise", "Monster Hunter Rise", "1022248949865791588"},
+    {"terraria", "Terraria", "1402418344912752671"},
+    {"black ops iii", "Call of Duty: Black Ops III", "359509332490059776"},
+    {"black ops 3", "Call of Duty: Black Ops III", "359509332490059776"},
+    {"spider man", "Marvel's Spider-Man Remastered", "1124351769175150702"},
+    {"apex legends", "Apex Legends", "542075586886107149"},
+    {"devil may cry 5", "Devil May Cry 5", "1124351724228988948"},
+    {"metal gear solid v", "Metal Gear Solid V: The Phantom Pain", "363425113879609344"},
+    {"final fantasy xiv", "FINAL FANTASY XIV ONLINE", "356889262362329098"},
+    {"final fantasy xv", "Final Fantasy XV: Windows Edition", "425748942676819968"},
+    {"crash bandicoot 4", "Crash Bandicoot 4: It's About Time", "1124357479057338519"},
+    {"crash bandicoot", "Crash Bandicoot N. Sane Trilogy", "468099355962900480"},
+    {"cuphead", "Cuphead", "363430002181668864"},
+    {"dead cells", "Dead Cells", "1402418233633669170"},
+    {"undertale", "UNDERTALE", "363409849859571722"},
+    {"stardew valley", "Stardew Valley", "359509387670192128"},
+    {"subnautica below zero", "Subnautica: Below Zero", "1402416999887278220"},
+    {"subnautica", "Subnautica", "1402418337052622949"},
+    {"skyrim", "The Elder Scrolls V: Skyrim - Special Edition", "359801269008859136"},
+    {"fallout 4", "Fallout 4", "359509759642042378"},
+    {"nier automata", "NieR:Automata", "363425276300099584"},
+    {"nier replicant", "NieR Replicant ver.1.22474487139...", "1124352198789312512"},
+    {"ghost of tsushima", "Ghost of Tsushima", "1440141722167279687"},
+    {"the last of us part ii", "The Last of Us Part II Remastered", "1357429516900761620"},
+    {"the last of us part 2", "The Last of Us Part II Remastered", "1357429516900761620"},
+    {"the last of us", "The Last of Us Part I", "1129504517474504826"},
+};
+
+struct TitleIdFallbackEntry {
+    const char* titleId;
+    const char* name;
+};
+
+constexpr TitleIdFallbackEntry kTitleIdFallbacks[] = {
+    {"CUSA28863", "ELDEN RING"},
+    {"CUSA18723", "ELDEN RING"},
+    {"CUSA00473", "LittleBigPlanet 3"},
+    {"CUSA00001", "THE PLAYROOM"},
+};
+
+uint16_t readLe16(const std::vector<uint8_t>& buf, size_t off) {
+    return static_cast<uint16_t>(buf[off]) |
+           (static_cast<uint16_t>(buf[off + 1]) << 8);
+}
+
+uint32_t readLe32(const std::vector<uint8_t>& buf, size_t off) {
+    return static_cast<uint32_t>(buf[off]) |
+           (static_cast<uint32_t>(buf[off + 1]) << 8) |
+           (static_cast<uint32_t>(buf[off + 2]) << 16) |
+           (static_cast<uint32_t>(buf[off + 3]) << 24);
+}
+
+void replaceAll(std::string& s, const std::string& from, const std::string& to) {
+    if (from.empty()) return;
+    size_t pos = 0;
+    while ((pos = s.find(from, pos)) != std::string::npos) {
+        s.replace(pos, from.size(), to);
+        pos += to.size();
+    }
+}
+
+std::string trimAndCollapseSpaces(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    bool prevSpace = true;
+    for (unsigned char c : s) {
+        if (c == '\0') {
+            break;
+        }
+        const bool isWs = (c == ' ' || c == '\t' || c == '\r' || c == '\n');
+        if (isWs) {
+            if (!prevSpace) {
+                out.push_back(' ');
+                prevSpace = true;
+            }
+        } else {
+            out.push_back(static_cast<char>(c));
+            prevSpace = false;
+        }
+    }
+    while (!out.empty() && out.back() == ' ') {
+        out.pop_back();
+    }
+    return out;
+}
+
+std::string cleanDisplayTitle(std::string raw) {
+    // Quitar símbolos UTF-8 habituales de param.sfo (™, ®, ©)
+    replaceAll(raw, "\xE2\x84\xA2", " ");
+    replaceAll(raw, "\xC2\xAE", " ");
+    replaceAll(raw, "\xC2\xA9", " ");
+
+    // Quitar sufijos regionales comunes como (US), (EU), (JP), (ASIA), (PS4)
+    static const char* kSuffixes[] = {"(US)", "(EU)", "(JP)", "(ASIA)", "(PS4)", "(EN)"};
+    for (const char* suf : kSuffixes) {
+        replaceAll(raw, suf, " ");
+    }
+    return trimAndCollapseSpaces(raw);
+}
+
+std::string normalizeForMatch(const std::string& s) {
+    std::string clean = cleanDisplayTitle(s);
+    std::string norm;
+    norm.reserve(clean.size());
+    bool prevSpace = true;
+    for (unsigned char c : clean) {
+        if (std::isalnum(c)) {
+            norm.push_back(static_cast<char>(std::tolower(c)));
+            prevSpace = false;
+        } else {
+            if (!prevSpace) {
+                norm.push_back(' ');
+                prevSpace = true;
+            }
+        }
+    }
+    while (!norm.empty() && norm.back() == ' ') {
+        norm.pop_back();
+    }
+    return norm;
+}
+
+std::string parseSfoTitle(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f.is_open()) {
+        return "";
+    }
+
+    f.seekg(0, std::ios::end);
+    const std::streamoff sz = f.tellg();
+    if (sz < 20 || sz > 65536) {
+        return "";
+    }
+    f.seekg(0, std::ios::beg);
+
+    std::vector<uint8_t> buf(static_cast<size_t>(sz));
+    if (!f.read(reinterpret_cast<char*>(buf.data()), sz)) {
+        return "";
+    }
+
+    if (buf[0] != 0x00 || buf[1] != 'P' || buf[2] != 'S' || buf[3] != 'F') {
+        return "";
+    }
+
+    const uint32_t keyTableOff = readLe32(buf, 8);
+    const uint32_t dataTableOff = readLe32(buf, 12);
+    const uint32_t count = readLe32(buf, 16);
+    if (count == 0 || count > 256) {
+        return "";
+    }
+    if (20 + static_cast<size_t>(count) * 16 > buf.size()) {
+        return "";
+    }
+
+    for (uint32_t i = 0; i < count; ++i) {
+        const size_t entryOff = 20 + static_cast<size_t>(i) * 16;
+        const uint16_t kOff = readLe16(buf, entryOff);
+        const uint32_t dataLen = readLe32(buf, entryOff + 4);
+        const uint32_t dOff = readLe32(buf, entryOff + 12);
+
+        const size_t keyStart = static_cast<size_t>(keyTableOff) + kOff;
+        if (keyStart >= buf.size()) {
+            continue;
+        }
+        size_t keyEnd = keyStart;
+        while (keyEnd < buf.size() && buf[keyEnd] != 0) {
+            ++keyEnd;
+        }
+        const std::string key(reinterpret_cast<const char*>(&buf[keyStart]), keyEnd - keyStart);
+        if (key != "TITLE") {
+            continue;
+        }
+
+        const size_t valStart = static_cast<size_t>(dataTableOff) + dOff;
+        if (valStart >= buf.size() || dataLen == 0) {
+            return "";
+        }
+        const size_t avail = buf.size() - valStart;
+        const size_t readLen = std::min(static_cast<size_t>(dataLen), avail);
+        std::string raw(reinterpret_cast<const char*>(&buf[valStart]), readLen);
+        while (!raw.empty() && raw.back() == '\0') {
+            raw.pop_back();
+        }
+        return raw;
+    }
+    return "";
+}
+
+#ifdef __PS4__
+struct DynamicPresenceApi {
+    using GetBigAppFn = int32_t (*)(void);
+    using LncInitFn = int32_t (*)(void);
+    using LncGetTitleIdFn = int32_t (*)(int32_t appId, char* outTitleId);
+
+    GetBigAppFn getBigApp = nullptr;
+    LncInitFn lncInit = nullptr;
+    LncGetTitleIdFn lncGetTitleId = nullptr;
+    bool lncInitialized = false;
+    bool attempted = false;
+
+    void resolve() {
+        if (attempted && getBigApp && lncGetTitleId) {
+            return;
+        }
+        attempted = true;
+
+        if (!getBigApp) {
+            int32_t sysMod = static_cast<int32_t>(
+                sceKernelLoadStartModule("/system/common/lib/libSceSystemService.sprx", 0, nullptr, 0, nullptr, nullptr));
+            if (sysMod < 0) {
+                sysMod = static_cast<int32_t>(
+                    sceKernelLoadStartModule("libSceSystemService.sprx", 0, nullptr, 0, nullptr, nullptr));
+            }
+            if (sysMod >= 0) {
+                void* p = nullptr;
+                sceKernelDlsym(sysMod, "sceSystemServiceGetAppIdOfBigApp", &p);
+                getBigApp = reinterpret_cast<GetBigAppFn>(p);
+            }
+        }
+
+        if (!lncGetTitleId) {
+            int32_t lncMod = static_cast<int32_t>(
+                sceKernelLoadStartModule("/system/common/lib/libSceLncUtil.sprx", 0, nullptr, 0, nullptr, nullptr));
+            if (lncMod < 0) {
+                lncMod = static_cast<int32_t>(
+                    sceKernelLoadStartModule("libSceLncUtil.sprx", 0, nullptr, 0, nullptr, nullptr));
+            }
+            if (lncMod >= 0) {
+                void* pInit = nullptr;
+                void* pTitle = nullptr;
+                sceKernelDlsym(lncMod, "sceLncUtilInitialize", &pInit);
+                sceKernelDlsym(lncMod, "sceLncUtilGetAppTitleId", &pTitle);
+                lncInit = reinterpret_cast<LncInitFn>(pInit);
+                lncGetTitleId = reinterpret_cast<LncGetTitleIdFn>(pTitle);
+                if (lncInit && !lncInitialized) {
+                    lncInit();
+                    lncInitialized = true;
+                }
+            }
+        }
+
+        PSC_LOG_INFO("PRESENCE", std::string("Dynamic PS4 game APIs resolved: bigApp=") +
+                                     (getBigApp ? "1" : "0") + " lncTitleId=" +
+                                     (lncGetTitleId ? "1" : "0"));
+    }
+};
+
+DynamicPresenceApi& presenceApi() {
+    static DynamicPresenceApi api;
+    return api;
+}
+#endif
+
+}  // namespace
+
+void Ps4GameTracker::init() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (initialized_) {
+        return;
+    }
+    loadCustomOverrides();
+    loadPlaytime();
+    ensureDynamicApis();
+    initialized_ = true;
+}
+
+void Ps4GameTracker::ensureDynamicApis() {
+#ifdef __PS4__
+    if (!apisResolved_) {
+        auto& api = presenceApi();
+        api.resolve();
+        apisResolved_ = (api.getBigApp != nullptr && api.lncGetTitleId != nullptr);
+    }
+#else
+    apisResolved_ = true;
+#endif
+}
+
+std::string Ps4GameTracker::detectForegroundTitleId() {
+#ifdef __PS4__
+    ensureDynamicApis();
+    auto& api = presenceApi();
+    if (!api.getBigApp || !api.lncGetTitleId) {
+        return "";
+    }
+
+    const int32_t appId = api.getBigApp();
+    if (appId <= 0) {
+        return "";
+    }
+
+    char tidBuf[16] {};
+    if (api.lncGetTitleId(appId, tidBuf) < 0) {
+        return "";
+    }
+    tidBuf[sizeof(tidBuf) - 1] = '\0';
+
+    std::string tid(tidBuf);
+    while (!tid.empty() && !std::isalnum(static_cast<unsigned char>(tid.back()))) {
+        tid.pop_back();
+    }
+    return tid;
+#else
+    return "";
+#endif
+}
+
+bool Ps4GameTracker::isIgnoredTitleId(const std::string& titleId) const {
+    if (titleId.empty()) {
+        return true;
+    }
+    if (titleId == "CUSA00960") {  // PlayStation Vue / VueAfterFree exploit host
+        return true;
+    }
+    static const char* kIgnoredPrefixes[] = {
+        "PSCD", "NPXS", "JOBE", "BREW", "NULL", "CHTM"
+    };
+    for (const char* pfx : kIgnoredPrefixes) {
+        if (titleId.rfind(pfx, 0) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Ps4GameTracker::resolveGameInfo(const std::string& titleId,
+                                     std::string& outName,
+                                     std::string& outAppId) const {
+    outName.clear();
+    outAppId.clear();
+
+    // 1. Override manual en /data/pscordia/games.json
+    const auto ovIt = customOverrides_.find(titleId);
+    if (ovIt != customOverrides_.end()) {
+        outName = ovIt->second.name;
+        outAppId = ovIt->second.applicationId;
+        if (!outName.empty()) {
+            return;
+        }
+    }
+
+    // 2. Leer TITLE real desde param.sfo de la PS4
+    const std::string sfoPaths[] = {
+        "/system_data/priv/appmeta/" + titleId + "/param.sfo",
+        "/mnt/sandbox/pfsmnt/" + titleId + "-app0/sce_sys/param.sfo",
+        "/user/appmeta/" + titleId + "/param.sfo",
+    };
+
+    std::string rawTitle;
+    for (const auto& p : sfoPaths) {
+        rawTitle = parseSfoTitle(p);
+        if (!rawTitle.empty()) {
+            break;
+        }
+    }
+
+    // 3. Fallback estático por TITLE_ID si el SFO no fuera accesible
+    if (rawTitle.empty()) {
+        for (const auto& fb : kTitleIdFallbacks) {
+            if (titleId == fb.titleId) {
+                rawTitle = fb.name;
+                break;
+            }
+        }
+    }
+
+    const std::string cleaned = cleanDisplayTitle(rawTitle);
+    const std::string norm = normalizeForMatch(cleaned);
+
+    // 4. Coincidencia contra la tabla de juegos detectables oficiales de Discord
+    if (!norm.empty()) {
+        for (const auto& entry : kDetectableGames) {
+            if (norm == entry.matchKey || norm.find(entry.matchKey) != std::string::npos) {
+                outName = entry.canonicalName;
+                outAppId = entry.applicationId;
+                return;
+            }
+        }
+    }
+
+    // Si es un juego no listado en la tabla oficial, mostramos el título limpio del SFO (sin application_id)
+    outName = cleaned.empty() ? titleId : cleaned;
+}
+
+void Ps4GameTracker::loadCustomOverrides() {
+    std::ifstream f(kGamesOverridePath);
+    if (!f.is_open()) {
+        return;
+    }
+    const nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) {
+        return;
+    }
+    for (auto it = j.begin(); it != j.end(); ++it) {
+        if (!it.value().is_object()) continue;
+        CustomGameOverride ov;
+        ov.name = it.value().value("name", "");
+        ov.applicationId = it.value().value("application_id", "");
+        if (!ov.name.empty()) {
+            customOverrides_[it.key()] = std::move(ov);
+        }
+    }
+    PSC_LOG_INFO("PRESENCE", "Loaded " + std::to_string(customOverrides_.size()) + " overrides from games.json");
+}
+
+void Ps4GameTracker::loadPlaytime() {
+    std::ifstream f(kPlaytimePath);
+    if (!f.is_open()) {
+        return;
+    }
+    const nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) {
+        return;
+    }
+    for (auto it = j.begin(); it != j.end(); ++it) {
+        if (!it.value().is_object()) continue;
+        PlaytimeEntry entry;
+        entry.name = it.value().value("name", "");
+        entry.seconds = it.value().value("seconds", static_cast<uint64_t>(0));
+        playtime_[it.key()] = std::move(entry);
+    }
+}
+
+void Ps4GameTracker::savePlaytime() const {
+    ensureDataDirectory(kDefaultDataDir);
+    nlohmann::json j = nlohmann::json::object();
+    for (const auto& kv : playtime_) {
+        j[kv.first] = {
+            {"name", kv.second.name},
+            {"seconds", kv.second.seconds}
+        };
+    }
+    std::ofstream f(kPlaytimePath, std::ios::trunc);
+    if (f.is_open()) {
+        f << j.dump(2) << "\n";
+    }
+}
+
+void Ps4GameTracker::accumulatePlaytimeLocked(int64_t nowEpochMs) {
+    if (active_.titleId.empty() || lastTickMs_ <= 0) {
+        return;
+    }
+    const int64_t deltaMs = nowEpochMs - lastTickMs_;
+    if (deltaMs < 0 || deltaMs > 120000) {
+        lastTickMs_ = nowEpochMs;
+        return;
+    }
+    const uint64_t wholeSec = static_cast<uint64_t>(deltaMs / 1000);
+    if (wholeSec > 0) {
+        auto& entry = playtime_[active_.titleId];
+        if (!active_.name.empty()) {
+            entry.name = active_.name;
+        }
+        entry.seconds += wholeSec;
+        lastTickMs_ += static_cast<int64_t>(wholeSec) * 1000;
+    }
+}
+
+bool Ps4GameTracker::poll(int64_t nowEpochMs, ActiveGameInfo& outCurrent) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!initialized_) {
+        loadCustomOverrides();
+        loadPlaytime();
+        ensureDynamicApis();
+        initialized_ = true;
+    }
+
+    std::string tid = detectForegroundTitleId();
+    if (isIgnoredTitleId(tid)) {
+        tid.clear();
+    }
+
+    if (tid != active_.titleId) {
+        if (!active_.titleId.empty()) {
+            accumulatePlaytimeLocked(nowEpochMs);
+            savePlaytime();
+        }
+
+        if (tid.empty()) {
+            active_ = ActiveGameInfo{};
+            lastTickMs_ = 0;
+            lastSaveMs_ = nowEpochMs;
+        } else {
+            ActiveGameInfo next;
+            next.titleId = tid;
+            resolveGameInfo(tid, next.name, next.applicationId);
+            next.startEpochMs = nowEpochMs;
+            active_ = std::move(next);
+            lastTickMs_ = nowEpochMs;
+            lastSaveMs_ = nowEpochMs;
+            auto& entry = playtime_[active_.titleId];
+            if (!active_.name.empty()) {
+                entry.name = active_.name;
+            }
+            savePlaytime();
+        }
+        outCurrent = active_;
+        return true;
+    }
+
+    if (!active_.titleId.empty()) {
+        accumulatePlaytimeLocked(nowEpochMs);
+        if (nowEpochMs - lastSaveMs_ >= 60000 || nowEpochMs < lastSaveMs_) {
+            savePlaytime();
+            lastSaveMs_ = nowEpochMs;
+        }
+    }
+
+    outCurrent = active_;
+    return false;
+}
+
+ActiveGameInfo Ps4GameTracker::current() const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return active_;
+}
+
+}  // namespace pscordia
