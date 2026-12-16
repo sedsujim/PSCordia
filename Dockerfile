@@ -110,6 +110,7 @@ RUN cd /tmp && \
         -DOPENSSL_USE_STATIC_LIBS=ON \
         -DOPENSSL_INCLUDE_DIR="${OPENORBIS}/usr/include" \
         -DOPENSSL_CRYPTO_LIBRARY="${OPENORBIS}/usr/lib/libcrypto.a" \
+        -DMLS_CXX_NAMESPACE=mlspp \
         -DDISABLE_GREASE=ON \
         -DTESTING=OFF \
         -DBUILD_SHARED_LIBS=OFF && \
