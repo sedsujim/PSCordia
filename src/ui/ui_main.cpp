@@ -11,11 +11,81 @@
 #include <SDL.h>
 #include <algorithm>
 #include <csignal>
+#include <cstdint>
+#include <fcntl.h>
+#include <unistd.h>
+
+namespace {
+
+void writeCrashLog(int sig, void* addr) {
+    char buf[96];
+    int idx = 0;
+    const char prefix[] = "\n[CRASH] signal=";
+    for (size_t i = 0; i < sizeof(prefix) - 1; ++i) {
+        buf[idx++] = prefix[i];
+    }
+
+    int s = sig;
+    if (s < 0) {
+        buf[idx++] = '-';
+        s = -s;
+    }
+    char num[16];
+    int nlen = 0;
+    do {
+        num[nlen++] = static_cast<char>('0' + (s % 10));
+        s /= 10;
+    } while (s > 0 && nlen < 16);
+    for (int i = nlen - 1; i >= 0; --i) {
+        buf[idx++] = num[i];
+    }
+
+    const char mid[] = " addr=0x";
+    for (size_t i = 0; i < sizeof(mid) - 1; ++i) {
+        buf[idx++] = mid[i];
+    }
+
+    const uintptr_t val = reinterpret_cast<uintptr_t>(addr);
+    const char hex[] = "0123456789abcdef";
+    bool started = false;
+    for (int shift = static_cast<int>(sizeof(uintptr_t) * 8) - 4; shift >= 0; shift -= 4) {
+        const unsigned nib = static_cast<unsigned>((val >> shift) & 0xFu);
+        if (nib != 0 || started || shift == 0) {
+            started = true;
+            buf[idx++] = hex[nib];
+        }
+    }
+    buf[idx++] = '\n';
+
+    const int fd = open("/data/pscordia/pscordia_ui.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd >= 0) {
+        (void)write(fd, buf, static_cast<size_t>(idx));
+        close(fd);
+    }
+}
+
+void crashSignalHandler(int sig, siginfo_t* info, void* /*ucontext*/) {
+    writeCrashLog(sig, info ? info->si_addr : nullptr);
+    std::signal(sig, SIG_DFL);
+    std::raise(sig);
+}
+
+}  // namespace
 
 int main(int /*argc*/, char* /*argv*/[]) {
     using namespace pscordia;
 
     std::signal(SIGPIPE, SIG_IGN);
+
+    struct sigaction sa {};
+    sa.sa_sigaction = &crashSignalHandler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, nullptr);
+    sigaction(SIGABRT, &sa, nullptr);
+    sigaction(SIGBUS, &sa, nullptr);
+    sigaction(SIGILL, &sa, nullptr);
+    sigaction(SIGFPE, &sa, nullptr);
 
     ensureDataDirectory(kDefaultDataDir);
     Logger::instance().setFilePath(kDefaultUiLogPath, true);
@@ -70,6 +140,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
 
         if (view.daemonConnected && !wasConnected) {
             ipcClient.sendCommand(ipc::makeCmdGetState());
+            PSC_LOG_INFO("UI-MAIN", "Sent initial get_state to daemon");
         }
         wasConnected = view.daemonConnected;
 

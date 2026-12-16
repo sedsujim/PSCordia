@@ -115,7 +115,13 @@ bool IpcServer::sendLine(int fd, const std::string& line) {
 }
 
 void IpcServer::broadcast(const nlohmann::json& eventObj) {
-    const std::string line = eventObj.dump() + "\n";
+    std::string line;
+    try {
+        line = eventObj.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
+    } catch (const std::exception& ex) {
+        PSC_LOG_ERROR("IPC", std::string("broadcast JSON dump failed: ") + ex.what());
+        return;
+    }
     std::lock_guard<std::mutex> lock(clientsMutex_);
     for (size_t i = 0; i < clients_.size();) {
         if (!sendLine(clients_[i].fd, line)) {
@@ -127,7 +133,13 @@ void IpcServer::broadcast(const nlohmann::json& eventObj) {
 }
 
 void IpcServer::sendTo(int clientFd, const nlohmann::json& eventObj) {
-    const std::string line = eventObj.dump() + "\n";
+    std::string line;
+    try {
+        line = eventObj.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
+    } catch (const std::exception& ex) {
+        PSC_LOG_ERROR("IPC", std::string("sendTo JSON dump failed: ") + ex.what());
+        return;
+    }
     std::lock_guard<std::mutex> lock(clientsMutex_);
     for (size_t i = 0; i < clients_.size(); ++i) {
         if (clients_[i].fd == clientFd) {
@@ -189,6 +201,7 @@ void IpcServer::acceptAndPollLoop() {
                     fcntl(cliFd, F_SETFL, fl | O_NONBLOCK);
                 }
 
+                PSC_LOG_INFO("IPC", "accept() ok fd=" + std::to_string(cliFd));
                 {
                     std::lock_guard<std::mutex> lock(clientsMutex_);
                     clients_.push_back(ClientConn{cliFd, ""});

@@ -12,9 +12,17 @@
 #include <mbedtls/version.h>
 #include <mbedtls/x509_crt.h>
 
+#include <arpa/inet.h>
 #include <cctype>
+#include <cerrno>
 #include <cstring>
+#include <fstream>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
 
 namespace pscordia {
 
@@ -57,6 +65,56 @@ namespace {
 bool fileExists(const std::string& path) {
     struct stat st {};
     return !path.empty() && stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+bool connectTcpIpv4(const std::string& host,
+                    const std::string& port,
+                    int& outFd,
+                    std::string& outResolvedIp,
+                    std::string& outError) {
+    outFd = -1;
+    outResolvedIp.clear();
+
+    addrinfo hints {};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+
+    addrinfo* res = nullptr;
+    const int gaiRc = getaddrinfo(host.c_str(), port.c_str(), &hints, &res);
+    if (gaiRc != 0 || !res) {
+        outError = "getaddrinfo(" + host + ":" + port + ") failed rc=" + std::to_string(gaiRc);
+        return false;
+    }
+
+    int lastErr = 0;
+    for (addrinfo* cur = res; cur != nullptr; cur = cur->ai_next) {
+        const int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) {
+            lastErr = errno;
+            continue;
+        }
+        timeval tv { 8, 0 };
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+        if (connect(fd, cur->ai_addr, cur->ai_addrlen) == 0) {
+            char ipBuf[INET_ADDRSTRLEN] {};
+            const auto* sin = reinterpret_cast<const sockaddr_in*>(cur->ai_addr);
+            if (inet_ntop(AF_INET, &sin->sin_addr, ipBuf, sizeof(ipBuf))) {
+                outResolvedIp = ipBuf;
+            }
+            outFd = fd;
+            freeaddrinfo(res);
+            return true;
+        }
+        lastErr = errno;
+        close(fd);
+    }
+
+    freeaddrinfo(res);
+    outError = "TCP connect (" + host + ":" + port + ") failed errno=" + std::to_string(lastErr);
+    return false;
 }
 
 std::string toLowerAscii(std::string s) {
@@ -128,7 +186,6 @@ bool TlsWebSocket::connect(const std::string& wssUrl,
     } else {
         impl_->freeStructs();
     }
-    impl_->initStructs();
 
     std::string host;
     std::string port;
@@ -137,6 +194,9 @@ bool TlsWebSocket::connect(const std::string& wssUrl,
         outError = "URL WebSocket invalida: " + wssUrl;
         return false;
     }
+
+    PSC_LOG_INFO("WS", "[1/7] initStructs + ctr_drbg_seed");
+    impl_->initStructs();
 
     const char* pers = "pscordia_ws";
     int rc = mbedtls_ctr_drbg_seed(
@@ -150,14 +210,16 @@ bool TlsWebSocket::connect(const std::string& wssUrl,
         return false;
     }
 
-    rc = mbedtls_net_connect(&impl_->net, host.c_str(), port.c_str(), MBEDTLS_NET_PROTO_TCP);
-    if (rc != 0) {
-        char buf[96];
-        mbedtls_strerror(rc, buf, sizeof(buf));
-        outError = "TCP connect (" + host + ":" + port + ") failed: " + buf;
+    PSC_LOG_INFO("WS", "[2/7] IPv4 DNS + TCP connect to " + host + ":" + port);
+    int tcpFd = -1;
+    std::string resolvedIp;
+    if (!connectTcpIpv4(host, port, tcpFd, resolvedIp, outError)) {
         return false;
     }
+    impl_->net.fd = tcpFd;
+    PSC_LOG_INFO("WS", "[2/7] TCP connected ip=" + resolvedIp + " fd=" + std::to_string(tcpFd));
 
+    PSC_LOG_INFO("WS", "[3/7] ssl_config_defaults");
     rc = mbedtls_ssl_config_defaults(
         &impl_->conf,
         MBEDTLS_SSL_IS_CLIENT,
@@ -168,13 +230,27 @@ bool TlsWebSocket::connect(const std::string& wssUrl,
         return false;
     }
 
+    PSC_LOG_INFO("WS", "[4/7] loading CA bundle " + caBundlePath);
     if (verifyTls && fileExists(caBundlePath)) {
-        rc = mbedtls_x509_crt_parse_file(&impl_->cacert, caBundlePath.c_str());
+        std::ifstream caFile(caBundlePath, std::ios::binary | std::ios::ate);
+        const std::streamsize caSize = caFile.is_open() ? caFile.tellg() : 0;
+        if (caSize > 0) {
+            std::vector<unsigned char> pem(static_cast<size_t>(caSize) + 1u, 0);
+            caFile.seekg(0, std::ios::beg);
+            if (caFile.read(reinterpret_cast<char*>(pem.data()), caSize)) {
+                rc = mbedtls_x509_crt_parse(&impl_->cacert, pem.data(), pem.size());
+                PSC_LOG_INFO("WS", "[4/7] CA parse rc=" + std::to_string(rc));
+            } else {
+                rc = -1;
+            }
+        } else {
+            rc = -1;
+        }
         if (rc >= 0) {
             mbedtls_ssl_conf_authmode(&impl_->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
             mbedtls_ssl_conf_ca_chain(&impl_->conf, &impl_->cacert, nullptr);
         } else {
-            PSC_LOG_WARN("WS", "CA parse failed, falling back to unverified TLS");
+            PSC_LOG_WARN("WS", "CA parse failed rc=" + std::to_string(rc) + ", falling back to unverified TLS");
             mbedtls_ssl_conf_authmode(&impl_->conf, MBEDTLS_SSL_VERIFY_NONE);
         }
     } else {
@@ -184,6 +260,7 @@ bool TlsWebSocket::connect(const std::string& wssUrl,
     mbedtls_ssl_conf_rng(&impl_->conf, mbedtls_ctr_drbg_random, &impl_->ctrDrbg);
     mbedtls_ssl_conf_read_timeout(&impl_->conf, 5000);
 
+    PSC_LOG_INFO("WS", "[5/7] ssl_setup + set_hostname");
     rc = mbedtls_ssl_setup(&impl_->ssl, &impl_->conf);
     if (rc != 0) {
         outError = "mbedtls_ssl_setup failed";
@@ -198,6 +275,7 @@ bool TlsWebSocket::connect(const std::string& wssUrl,
 
     mbedtls_ssl_set_bio(&impl_->ssl, &impl_->net, mbedtls_net_send, mbedtls_net_recv, mbedtls_net_recv_timeout);
 
+    PSC_LOG_INFO("WS", "[6/7] mbedtls_ssl_handshake");
     while ((rc = mbedtls_ssl_handshake(&impl_->ssl)) != 0) {
         if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
             char buf[96];
@@ -207,6 +285,7 @@ bool TlsWebSocket::connect(const std::string& wssUrl,
         }
     }
 
+    PSC_LOG_INFO("WS", "[7/7] HTTP 101 WebSocket Upgrade");
     unsigned char rawKey[16] {};
     mbedtls_ctr_drbg_random(&impl_->ctrDrbg, rawKey, sizeof(rawKey));
     const std::string wsKey = AuthProfile::base64Encode(
@@ -257,6 +336,7 @@ bool TlsWebSocket::connect(const std::string& wssUrl,
     }
 
     connected_ = true;
+    PSC_LOG_INFO("WS", "WebSocket connected!");
     return true;
 }
 

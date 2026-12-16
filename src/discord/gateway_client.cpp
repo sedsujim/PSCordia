@@ -19,7 +19,7 @@ void GatewayClient::start(GatewayCallbacks callbacks) {
         return;
     }
     callbacks_ = std::move(callbacks);
-    worker_.start([this]() { runLoop(); });
+    worker_.start([this]() { runLoop(); }, 1024u * 1024u);
 }
 
 void GatewayClient::stop() {
@@ -65,75 +65,82 @@ void GatewayClient::sendVoiceStateUpdate(const std::string& guildId,
 }
 
 void GatewayClient::runLoop() {
-    int backoffSec = 2;
+    PSC_LOG_INFO("GW", "GatewayClient runLoop started");
+    try {
+        int backoffSec = 2;
 
-    while (running_.load(std::memory_order_relaxed)) {
-        if (callbacks_.onStatus) {
-            callbacks_.onStatus(ConnectionStatus::Connecting);
-        }
-
-        std::string err;
-        const std::string caPath = resolveCaBundlePath();
-        if (!ws_.connect(config_.gatewayUrl, caPath, config_.verifyTls, auth_.userAgent(), err)) {
-            PSC_LOG_ERROR("GW", "Connect failed: " + err);
+        while (running_.load(std::memory_order_relaxed)) {
             if (callbacks_.onStatus) {
-                callbacks_.onStatus(ConnectionStatus::Error);
+                callbacks_.onStatus(ConnectionStatus::Connecting);
             }
-            if (callbacks_.onError) {
-                callbacks_.onError(err);
-            }
-            for (int i = 0; i < backoffSec * 10 && running_.load(); ++i) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-            backoffSec = std::min(backoffSec * 2, 30);
-            continue;
-        }
 
-        backoffSec = 2;
-        lastSeq_ = -1;
-        heartbeatIntervalMs_ = 41250;
-        auto lastHeartbeat = std::chrono::steady_clock::now();
-        bool identified = false;
-
-        PSC_LOG_INFO("GW", "Connected to Discord Gateway v10");
-
-        while (running_.load(std::memory_order_relaxed) && ws_.isConnected()) {
-            flushOutbound();
-
-            WsFrame frame;
-            const int rc = ws_.pollFrame(frame, 50);
-            if (rc > 0) {
-                if (frame.opcode == WsOpcode::Text) {
-                    const std::string txt(frame.payload.begin(), frame.payload.end());
-                    handlePayload(txt);
-                    identified = true;
+            std::string err;
+            const std::string caPath = resolveCaBundlePath();
+            if (!ws_.connect(config_.gatewayUrl, caPath, config_.verifyTls, auth_.userAgent(), err)) {
+                PSC_LOG_ERROR("GW", "Connect failed: " + err);
+                if (callbacks_.onStatus) {
+                    callbacks_.onStatus(ConnectionStatus::Error);
                 }
-            } else if (rc < 0) {
-                PSC_LOG_WARN("GW", "Gateway closed (code=" + std::to_string(frame.closeCode) + " " + frame.closeReason + ")");
-                break;
+                if (callbacks_.onError) {
+                    callbacks_.onError(err);
+                }
+                for (int i = 0; i < backoffSec * 10 && running_.load(); ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+                backoffSec = std::min(backoffSec * 2, 30);
+                continue;
             }
 
-            if (identified) {
-                const auto now = std::chrono::steady_clock::now();
-                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastHeartbeat).count();
-                if (elapsed >= heartbeatIntervalMs_) {
-                    nlohmann::json hb = {
-                        {"op", 1},
-                        {"d", lastSeq_ >= 0 ? nlohmann::json(lastSeq_) : nlohmann::json(nullptr)}
-                    };
-                    ws_.sendText(hb.dump());
-                    lastHeartbeat = now;
+            backoffSec = 2;
+            lastSeq_ = -1;
+            heartbeatIntervalMs_ = 41250;
+            auto lastHeartbeat = std::chrono::steady_clock::now();
+            bool identified = false;
+
+            PSC_LOG_INFO("GW", "Connected to Discord Gateway v10");
+
+            while (running_.load(std::memory_order_relaxed) && ws_.isConnected()) {
+                flushOutbound();
+
+                WsFrame frame;
+                const int rc = ws_.pollFrame(frame, 50);
+                if (rc > 0) {
+                    if (frame.opcode == WsOpcode::Text) {
+                        const std::string txt(frame.payload.begin(), frame.payload.end());
+                        handlePayload(txt);
+                        identified = true;
+                    }
+                } else if (rc < 0) {
+                    PSC_LOG_WARN("GW", "Gateway closed (code=" + std::to_string(frame.closeCode) + " " + frame.closeReason + ")");
+                    break;
+                }
+
+                if (identified) {
+                    const auto now = std::chrono::steady_clock::now();
+                    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastHeartbeat).count();
+                    if (elapsed >= heartbeatIntervalMs_) {
+                        nlohmann::json hb = {
+                            {"op", 1},
+                            {"d", lastSeq_ >= 0 ? nlohmann::json(lastSeq_) : nlohmann::json(nullptr)}
+                        };
+                        ws_.sendText(hb.dump());
+                        lastHeartbeat = now;
+                    }
                 }
             }
-        }
 
-        ws_.close(1000);
-        if (running_.load()) {
-            if (callbacks_.onStatus) {
-                callbacks_.onStatus(ConnectionStatus::Reconnecting);
+            ws_.close(1000);
+            if (running_.load()) {
+                if (callbacks_.onStatus) {
+                    callbacks_.onStatus(ConnectionStatus::Reconnecting);
+                }
+                std::this_thread::sleep_for(std::chrono::seconds(2));
             }
-            std::this_thread::sleep_for(std::chrono::seconds(2));
         }
+    } catch (const std::exception& ex) {
+        PSC_LOG_ERROR("GW", std::string("Unhandled exception: ") + ex.what());
+    } catch (...) {
+        PSC_LOG_ERROR("GW", "Unknown unhandled exception in GatewayClient::runLoop");
     }
 
     if (callbacks_.onStatus) {

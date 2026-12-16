@@ -59,6 +59,7 @@ void DaemonRuntime::stop() {
 }
 
 void DaemonRuntime::runLoop() {
+  try {
     PSC_LOG_INFO("DAEMON", "[1/8] runLoop entered -> initPs4Crypto");
     initPs4Crypto();
 
@@ -220,6 +221,7 @@ void DaemonRuntime::runLoop() {
         for (const auto& t : batch) {
             const std::string cmd = t.cmd.value("cmd", "");
             if (cmd == "get_state") {
+                PSC_LOG_INFO("DAEMON", "Handling get_state command");
                 std::lock_guard<std::mutex> lk(stateMutex);
                 ipcServer->sendTo(t.clientFd, ipc::makeEventStateSnapshot(buildSnapshotLocked()));
             } else if (cmd == "select_guild") {
@@ -369,6 +371,11 @@ void DaemonRuntime::runLoop() {
     if (manageAudio_) {
         audio->shutdown();
     }
+  } catch (const std::exception& ex) {
+    PSC_LOG_ERROR("DAEMON", std::string("Unhandled exception in runLoop: ") + ex.what());
+  } catch (...) {
+    PSC_LOG_ERROR("DAEMON", "Unknown exception in runLoop");
+  }
 }
 
 }  // namespace pscordia
