@@ -14,6 +14,7 @@
 #include <opus/opus.h>
 #include <sodium.h>
 #include <sys/socket.h>
+#include <thread>
 #include <unistd.h>
 
 namespace pscordia {
