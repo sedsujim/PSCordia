@@ -2,6 +2,7 @@
 #include "pscordia/core/logger.hpp"
 #include "pscordia/platform/ps4_random.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
@@ -13,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include <opus/opus.h>
 #include <sodium.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -49,6 +51,11 @@ uint64_t parseSnowflake(const std::string& s) {
         return 0;
     }
     return std::strtoull(s.c_str(), nullptr, 10);
+}
+
+int64_t nowSystemMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
 }  // namespace
@@ -187,13 +194,17 @@ void VoiceEngine::stopThreads() {
         opus_encoder_destroy(static_cast<OpusEncoder*>(opusEnc_));
         opusEnc_ = nullptr;
     }
-    for (auto& kv : opusDecoders_) {
-        if (kv.second) {
-            opus_decoder_destroy(static_cast<OpusDecoder*>(kv.second));
+    clearSpeakerStreams();
+    dave_.shutdown();
+}
+
+void VoiceEngine::clearSpeakerStreams() {
+    for (auto& kv : speakerStreams_) {
+        if (kv.second.decoder) {
+            opus_decoder_destroy(static_cast<OpusDecoder*>(kv.second.decoder));
         }
     }
-    opusDecoders_.clear();
-    dave_.shutdown();
+    speakerStreams_.clear();
 }
 
 void VoiceEngine::gatewayLoop() {
@@ -369,7 +380,12 @@ void VoiceEngine::handleVoiceText(const std::string& rawJson) {
         int opusErr = 0;
         opusEnc_ = opus_encoder_create(Ps4Audio::kSampleRate, 1, OPUS_APPLICATION_VOIP, &opusErr);
         if (opusEnc_ && opusErr == OPUS_OK) {
-            opus_encoder_ctl(static_cast<OpusEncoder*>(opusEnc_), OPUS_SET_BITRATE(64000));
+            auto* enc = static_cast<OpusEncoder*>(opusEnc_);
+            opus_encoder_ctl(enc, OPUS_SET_BITRATE(64000));
+            opus_encoder_ctl(enc, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
+            opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(5));
+            opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(1));
+            opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(5));
         }
 
         udpReady_.store(true);
@@ -572,6 +588,8 @@ bool VoiceEngine::performUdpDiscovery(const std::string& serverIp,
 
     timeval tv { 2, 0 };
     setsockopt(udpSock_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    int rcvBuf = 262144;
+    setsockopt(udpSock_, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
 
     uint8_t req[74] {};
     writeBe16(req + 0, 1);   // Request
@@ -716,6 +734,7 @@ void VoiceEngine::receiveAndDecodeUdp() {
             }
         }
 
+        const uint16_t rtpSeq = readBe16(buf + 2);
         const uint32_t ssrc = readBe32(buf + 8);
         std::string senderId;
         {
@@ -736,55 +755,199 @@ void VoiceEngine::receiveAndDecodeUdp() {
             continue;
         }
 
-        OpusDecoder* dec = nullptr;
-        auto itDec = opusDecoders_.find(ssrc);
-        if (itDec == opusDecoders_.end()) {
+        SpeakerJitterStream& st = speakerStreams_[ssrc];
+        if (!st.decoder) {
             int err = 0;
-            dec = opus_decoder_create(Ps4Audio::kSampleRate, 2, &err);
-            if (dec && err == OPUS_OK) {
-                opusDecoders_[ssrc] = dec;
-            } else {
-                dec = nullptr;
+            OpusDecoder* newDec = opus_decoder_create(Ps4Audio::kSampleRate, 2, &err);
+            if (newDec && err == OPUS_OK) {
+                st.decoder = newDec;
             }
-        } else {
-            dec = static_cast<OpusDecoder*>(itDec->second);
         }
 
-        if (dec) {
-            int16_t pcmStereo[Ps4Audio::kOpusFrameSamples * 2] {};
-            const int decodedSamples = opus_decode(
+        auto* dec = static_cast<OpusDecoder*>(st.decoder);
+        if (!dec) {
+            continue;
+        }
+
+        int16_t seqDiff = 0;
+        if (st.hasLastSeq) {
+            seqDiff = static_cast<int16_t>(rtpSeq - st.lastRtpSeq);
+            if (seqDiff == 0 || seqDiff < -10) {
+                continue;
+            }
+        }
+
+        constexpr size_t kJitterTargetFrames = 2;  // 40 ms pre-buffer
+        constexpr size_t kJitterMaxFrames = 5;     // 100 ms max cap
+        if (st.hasLastSeq && seqDiff == 2 && st.frames.size() < kJitterMaxFrames) {
+            std::array<int16_t, Ps4Audio::kOpusFrameSamples * 2> fecPcm {};
+            const int fecSamples = opus_decode(
                 dec,
                 opusFrame.data(),
                 static_cast<opus_int32>(opusFrame.size()),
-                pcmStereo,
+                fecPcm.data(),
                 Ps4Audio::kOpusFrameSamples,
-                0);
-            if (decodedSamples == Ps4Audio::kOpusFrameSamples) {
-                audio_.writePlaybackFrame48kStereo(pcmStereo);
-                ++rxDecodedCount_;
-                if (rxDecodedCount_ == 1 || (rxDecodedCount_ % 250) == 0) {
-                    PSC_LOG_INFO("VOICE", "RX audio packets decoded=" + std::to_string(rxDecodedCount_) +
-                                 " ssrc=" + std::to_string(ssrc) + " sender=" + senderId);
-                }
+                1);
+            if (fecSamples == Ps4Audio::kOpusFrameSamples) {
+                st.frames.push_back(fecPcm);
             }
         }
+
+        std::array<int16_t, Ps4Audio::kOpusFrameSamples * 2> pcm {};
+        const int decodedSamples = opus_decode(
+            dec,
+            opusFrame.data(),
+            static_cast<opus_int32>(opusFrame.size()),
+            pcm.data(),
+            Ps4Audio::kOpusFrameSamples,
+            0);
+        if (decodedSamples == Ps4Audio::kOpusFrameSamples) {
+            while (st.frames.size() >= kJitterMaxFrames) {
+                st.frames.pop_front();
+            }
+            st.frames.push_back(pcm);
+            st.lastRtpSeq = rtpSeq;
+            st.hasLastSeq = true;
+            st.lastPacketMs = nowSystemMs();
+            if (!st.primed && st.frames.size() >= kJitterTargetFrames) {
+                st.primed = true;
+            }
+            ++rxDecodedCount_;
+            if (rxDecodedCount_ == 1 || (rxDecodedCount_ % 250) == 0) {
+                PSC_LOG_INFO("VOICE", "RX audio packets decoded=" + std::to_string(rxDecodedCount_) +
+                             " ssrc=" + std::to_string(ssrc) +
+                             " sender=" + senderId +
+                             " streams=" + std::to_string(speakerStreams_.size()));
+            }
+        }
+    }
+}
+
+void VoiceEngine::mixAndPushPlaybackTick(int64_t nowMs) {
+    constexpr size_t kStereoSamples = static_cast<size_t>(Ps4Audio::kOpusFrameSamples) * 2u;
+    constexpr int kMaxPlcFrames = 3;
+
+    int32_t mix[kStereoSamples] {};
+    int activeSpeakers = 0;
+
+    for (auto it = speakerStreams_.begin(); it != speakerStreams_.end(); ) {
+        SpeakerJitterStream& st = it->second;
+        if (st.frames.empty() && st.lastPacketMs > 0 && (nowMs - st.lastPacketMs) > 30000) {
+            if (st.decoder) {
+                opus_decoder_destroy(static_cast<OpusDecoder*>(st.decoder));
+            }
+            it = speakerStreams_.erase(it);
+            continue;
+        }
+
+        if (!st.primed) {
+            if (!st.frames.empty() && (nowMs - st.lastPacketMs) >= 40) {
+                st.primed = true;
+            } else {
+                ++it;
+                continue;
+            }
+        }
+
+        if (!st.frames.empty()) {
+            const auto& frame = st.frames.front();
+            for (size_t i = 0; i < kStereoSamples; ++i) {
+                mix[i] += frame[i];
+            }
+            st.frames.pop_front();
+            st.consecutiveMisses = 0;
+            ++activeSpeakers;
+        } else if (st.consecutiveMisses < kMaxPlcFrames && st.decoder) {
+            int16_t plcPcm[kStereoSamples] {};
+            const int plcSamples = opus_decode(
+                static_cast<OpusDecoder*>(st.decoder),
+                nullptr,
+                0,
+                plcPcm,
+                Ps4Audio::kOpusFrameSamples,
+                0);
+            if (plcSamples == Ps4Audio::kOpusFrameSamples) {
+                for (size_t i = 0; i < kStereoSamples; ++i) {
+                    mix[i] += plcPcm[i];
+                }
+                ++activeSpeakers;
+            }
+            ++st.consecutiveMisses;
+        } else {
+            st.primed = false;
+            st.consecutiveMisses = 0;
+        }
+
+        ++it;
+    }
+
+    if (activeSpeakers > 0) {
+        int16_t outPcm[kStereoSamples] {};
+        for (size_t i = 0; i < kStereoSamples; ++i) {
+            int32_t s = mix[i];
+            if (s > 32767) {
+                s = 32767;
+            } else if (s < -32768) {
+                s = -32768;
+            }
+            outPcm[i] = static_cast<int16_t>(s);
+        }
+        audio_.writePlaybackFrame48kStereo(outPcm);
     }
 }
 
 void VoiceEngine::mediaLoop() {
     int16_t micPcm[Ps4Audio::kOpusFrameSamples] {};
     uint8_t opusOut[1276] {};
+    constexpr uint8_t kOpusSilence[3] { 0xF8, 0xFF, 0xFE };
     bool wasSpeaking = false;
+    int vadHangoverFrames = 0;
+    int silenceFramesRemaining = 0;
+    int64_t nextMixMs = nowSystemMs() + 20;
 
     while (running_.load(std::memory_order_relaxed)) {
         receiveAndDecodeUdp();
 
-        if (audio_.readMicFrame48kMono(micPcm)) {
-            const bool activeVoice = !audio_.isMuted() && (audio_.currentMicRms() >= config_.audio.vadThreshold);
+        const int64_t nowMs = nowSystemMs();
+        if (nowMs < nextMixMs - 2000) {
+            nextMixMs = nowMs + 20;
+        } else {
+            int ticks = 0;
+            while (nowMs >= nextMixMs && ticks < 2) {
+                mixAndPushPlaybackTick(nowMs);
+                nextMixMs += 20;
+                ++ticks;
+            }
+            if (nowMs > nextMixMs + 60) {
+                nextMixMs = nowMs + 20;
+            }
+        }
+
+        for (int m = 0; m < 2 && audio_.readMicFrame48kMono(micPcm); ++m) {
+            const bool muted = audio_.isMuted();
+            const bool aboveVad = !muted && (audio_.currentMicRms() >= config_.audio.vadThreshold);
+            if (muted) {
+                vadHangoverFrames = 0;
+            } else if (aboveVad) {
+                vadHangoverFrames = 15;
+            } else if (vadHangoverFrames > 0) {
+                --vadHangoverFrames;
+            }
+
+            const bool activeVoice = !muted && (vadHangoverFrames > 0);
             if (activeVoice != wasSpeaking) {
                 wasSpeaking = activeVoice;
-                sendSpeaking(activeVoice);
+                if (activeVoice) {
+                    silenceFramesRemaining = 0;
+                    sendSpeaking(true);
+                } else if (muted) {
+                    silenceFramesRemaining = 0;
+                    sendSpeaking(false);
+                } else {
+                    silenceFramesRemaining = 5;
+                }
             }
+
             if (activeVoice && opusEnc_) {
                 const int encBytes = opus_encode(
                     static_cast<OpusEncoder*>(opusEnc_),
@@ -795,10 +958,26 @@ void VoiceEngine::mediaLoop() {
                 if (encBytes > 0) {
                     encryptAndSendAudio(opusOut, static_cast<size_t>(encBytes));
                 }
+            } else if (silenceFramesRemaining > 0) {
+                encryptAndSendAudio(kOpusSilence, sizeof(kOpusSilence));
+                --silenceFramesRemaining;
+                if (silenceFramesRemaining == 0) {
+                    sendSpeaking(false);
+                }
             }
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        const int64_t remainingMs = nextMixMs - nowSystemMs();
+        const int waitMs = static_cast<int>(std::max<int64_t>(1, std::min<int64_t>(2, remainingMs)));
+        if (udpSock_ >= 0) {
+            fd_set readSet;
+            FD_ZERO(&readSet);
+            FD_SET(udpSock_, &readSet);
+            timeval waitTv { 0, waitMs * 1000 };
+            select(udpSock_ + 1, &readSet, nullptr, nullptr, &waitTv);
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
+        }
     }
 }
 

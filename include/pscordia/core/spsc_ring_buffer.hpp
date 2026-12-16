@@ -78,6 +78,17 @@ public:
         return toRead;
     }
 
+    size_t discard(size_t count) {
+        const size_t h = head_.load(std::memory_order_acquire);
+        const size_t t = tail_.load(std::memory_order_relaxed);
+        const size_t avail = h - t;
+        const size_t toDrop = count < avail ? count : avail;
+        if (toDrop > 0) {
+            tail_.store(t + toDrop, std::memory_order_release);
+        }
+        return toDrop;
+    }
+
 private:
     alignas(64) std::atomic<size_t> head_{0};
     alignas(64) std::atomic<size_t> tail_{0};

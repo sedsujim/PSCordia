@@ -74,6 +74,7 @@ jobs:
           if [[ -f "build-ps4/pscordiad.self" ]]; then
             cp -f "build-ps4/pscordiad.self" "dist/pscordiad${SUFFIX}.self"
           fi
+          python3 scripts/make_daemon_sfo.py dist/PSCD00002_param.sfo
           ls -lh dist/
 
       - name: Upload PS4 build artifacts

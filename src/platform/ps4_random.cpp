@@ -98,7 +98,7 @@ void fillRandomBytes(void* buf, size_t len) {
 
     if (offset < len) {
         const auto nowNs = static_cast<uint64_t>(
-            std::chrono::steady_clock::now().time_since_epoch().count());
+            std::chrono::system_clock::now().time_since_epoch().count());
         uint64_t st = nowNs ^ gFallbackSeq.fetch_add(0xD6E8FEB86659FD93ULL, std::memory_order_relaxed);
         while (offset < len) {
             const uint64_t rnd = splitMix64Next(st);

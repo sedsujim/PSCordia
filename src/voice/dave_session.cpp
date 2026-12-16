@@ -2,6 +2,8 @@
 #include "pscordia/core/logger.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
 
 #if PSCORDIA_ENABLE_DAVE
@@ -18,9 +20,26 @@ void onDaveMlsFailure(const char* source, const char* reason, void* /*userData*/
 }
 
 void onDaveLogSink(DAVELoggingSeverity severity, const char* file, int line, const char* message) {
+    if (severity != DAVE_LOGGING_SEVERITY_ERROR && severity != DAVE_LOGGING_SEVERITY_WARNING) {
+        return;
+    }
+
+    static std::atomic<int64_t> windowStartMs{0};
+    static std::atomic<int> windowCount{0};
+
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const int64_t startMs = windowStartMs.load(std::memory_order_relaxed);
+    if (nowMs < startMs || (nowMs - startMs) >= 2000) {
+        windowStartMs.store(nowMs, std::memory_order_relaxed);
+        windowCount.store(1, std::memory_order_relaxed);
+    } else if (windowCount.fetch_add(1, std::memory_order_relaxed) >= 6) {
+        return;
+    }
+
     if (severity == DAVE_LOGGING_SEVERITY_ERROR) {
         PSC_LOG_ERROR("DAVE", std::string(file ? file : "dave") + ":" + std::to_string(line) + " " + (message ? message : ""));
-    } else if (severity == DAVE_LOGGING_SEVERITY_WARNING) {
+    } else {
         PSC_LOG_WARN("DAVE", std::string(file ? file : "dave") + ":" + std::to_string(line) + " " + (message ? message : ""));
     }
 }

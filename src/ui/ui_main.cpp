@@ -99,6 +99,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
     UiViewState view;
     bool running = true;
     bool wasConnected = false;
+    bool triedDaemonLaunch = false;
 
     while (running) {
         SDL_Event ev;
@@ -110,7 +111,11 @@ int main(int /*argc*/, char* /*argv*/[]) {
 
         const uint64_t nowMs = SDL_GetTicks64();
         ipcClient.update(nowMs);
-        if (!ipcClient.isConnected() && !embeddedDaemon.isRunning() && (nowMs - uiStartMs) >= 1500) {
+        if (!ipcClient.isConnected() && !triedDaemonLaunch && (nowMs - uiStartMs) >= 500) {
+            triedDaemonLaunch = true;
+            sys.tryLaunchDaemon("PSCD00002");
+        }
+        if (!ipcClient.isConnected() && !embeddedDaemon.isRunning() && (nowMs - uiStartMs) >= 4000) {
             PSC_LOG_INFO("UI-MAIN", "No external pscordiad detected; starting embedded DaemonRuntime fallback");
             embeddedDaemon.start(sys.userId(), true);
         }

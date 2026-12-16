@@ -7,6 +7,7 @@
 #include "pscordia/platform/ps4_audio.hpp"
 #include "pscordia/voice/dave_session.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -78,6 +79,18 @@ private:
 
     bool encryptAndSendAudio(const uint8_t* opusData, size_t opusLen);
     void receiveAndDecodeUdp();
+    void mixAndPushPlaybackTick(int64_t nowMs);
+    void clearSpeakerStreams();
+
+    struct SpeakerJitterStream {
+        void* decoder = nullptr;  // OpusDecoder*
+        std::deque<std::array<int16_t, Ps4Audio::kOpusFrameSamples * 2>> frames;
+        bool primed = false;
+        int consecutiveMisses = 0;
+        uint16_t lastRtpSeq = 0;
+        bool hasLastSeq = false;
+        int64_t lastPacketMs = 0;
+    };
 
     AppConfig config_;
     Ps4Audio& audio_;
@@ -114,7 +127,7 @@ private:
     uint16_t pendingTransitionId_ = 0;
 
     void* opusEnc_ = nullptr;
-    std::unordered_map<uint32_t, void*> opusDecoders_;
+    std::unordered_map<uint32_t, SpeakerJitterStream> speakerStreams_;
     std::unordered_map<uint32_t, std::string> ssrcToUser_;
     std::unordered_map<std::string, VoiceSpeaker> speakers_;
 

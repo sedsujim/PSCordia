@@ -109,4 +109,25 @@ void Ps4System::shutdown() {
 #endif
 }
 
+bool Ps4System::tryLaunchDaemon(const char* titleId) {
+    if (!titleId || !*titleId) {
+        return false;
+    }
+#ifdef __PS4__
+    LncAppParam param {};
+    param.size = sizeof(LncAppParam);
+    param.user_id = static_cast<uint32_t>(userId_);
+    param.app_opt = 0;
+    param.crash_report = 0;
+    param.LaunchAppCheck_flag = LaunchApp_None;
+    const int32_t rc = sceSystemServiceLaunchApp(titleId, nullptr, &param);
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "sceSystemServiceLaunchApp(%s) rc=0x%08X", titleId, static_cast<unsigned>(rc));
+    PSC_LOG_INFO("UI-SYS", buf);
+    return (rc >= 0) || (static_cast<uint32_t>(rc) == 0x80940004u);
+#else
+    return false;
+#endif
+}
+
 }  // namespace pscordia

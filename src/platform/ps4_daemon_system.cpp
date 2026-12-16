@@ -31,11 +31,15 @@ bool Ps4DaemonSystem::init() {
     sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AUDIOOUT);
     sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AUDIOIN);
 
-    sceSystemServiceRegisterDaemon();
-    PSC_LOG_INFO("DMN-SYS", "sceSystemServiceRegisterDaemon invoked");
+    const int32_t regRc = sceSystemServiceRegisterDaemon();
+    {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "sceSystemServiceRegisterDaemon rc=0x%08X", static_cast<unsigned>(regRc));
+        PSC_LOG_INFO("DMN-SYS", buf);
+    }
 
     OrbisUserServiceInitializeParams usParams {};
-    usParams.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
+    usParams.priority = 700;
     const int32_t usRc = sceUserServiceInitialize(&usParams);
     if (usRc < 0) {
         char buf[64];
@@ -46,12 +50,22 @@ bool Ps4DaemonSystem::init() {
     if (sceUserServiceGetInitialUser(&userId_) < 0) {
         userId_ = 0x10000000;
         PSC_LOG_WARN("DMN-SYS", "Using fallback initial userId");
+    } else {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "Active userId=0x%08X", static_cast<unsigned>(userId_));
+        PSC_LOG_INFO("DMN-SYS", buf);
     }
 
-    if (sceNetInit() >= 0 && sceNetCtlInit() >= 0) {
+    const int32_t netRc = sceNetInit();
+    const int32_t netCtlRc = sceNetCtlInit();
+    if (netRc >= 0 && netCtlRc >= 0) {
         netReady_ = true;
+        PSC_LOG_INFO("DMN-SYS", "sceNetInit & sceNetCtlInit ready");
     } else {
-        PSC_LOG_ERROR("DMN-SYS", "sceNetInit / sceNetCtlInit failed");
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "sceNetInit=0x%08X sceNetCtlInit=0x%08X",
+                      static_cast<unsigned>(netRc), static_cast<unsigned>(netCtlRc));
+        PSC_LOG_ERROR("DMN-SYS", buf);
     }
 #else
     userId_ = 1;

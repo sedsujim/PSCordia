@@ -31,8 +31,14 @@ Logger& Logger::instance() {
 
 void Logger::setFilePath(const std::string& path, bool enabled) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (logFile_.is_open()) {
+        logFile_.close();
+    }
     filePath_ = path;
     fileEnabled_ = enabled && !path.empty();
+    if (fileEnabled_) {
+        logFile_.open(filePath_, std::ios::app);
+    }
 }
 
 void Logger::log(LogLevel level, const std::string& tag, const std::string& message) {
@@ -61,10 +67,12 @@ void Logger::log(LogLevel level, const std::string& tag, const std::string& mess
     }
 
     if (fileEnabled_) {
-        std::ofstream out(filePath_, std::ios::app);
-        if (out.is_open()) {
-            out << formatted << '\n';
-            out.flush();
+        if (!logFile_.is_open()) {
+            logFile_.open(filePath_, std::ios::app);
+        }
+        if (logFile_.is_open()) {
+            logFile_ << formatted << '\n';
+            logFile_.flush();
         }
     }
 }

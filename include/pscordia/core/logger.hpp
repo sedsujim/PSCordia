@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <deque>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -31,6 +32,7 @@ private:
     std::deque<std::string> history_;
     std::string filePath_;
     bool fileEnabled_ = false;
+    std::ofstream logFile_;
     static constexpr size_t kMaxHistoryLines = 200;
 };
 

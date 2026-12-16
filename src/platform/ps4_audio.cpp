@@ -34,6 +34,8 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
     outputVolume_ = cfg.outputVolume;
     muted_.store(cfg.startMuted, std::memory_order_relaxed);
     prevMicSample_ = 0;
+    lastOutL_ = 0;
+    lastOutR_ = 0;
     micRing_->clear();
     playbackRing_->clear();
 
@@ -102,8 +104,8 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
 #endif
 
     running_.store(true);
-    captureThread_.start([this]() { captureLoop(); }, 512u * 1024u);
-    playbackThread_.start([this]() { playbackLoop(); }, 512u * 1024u);
+    captureThread_.start([this]() { captureLoop(); }, 256u * 1024u);
+    playbackThread_.start([this]() { playbackLoop(); }, 256u * 1024u);
     return true;
 }
 
@@ -134,7 +136,15 @@ void Ps4Audio::shutdown() {
 }
 
 bool Ps4Audio::readMicFrame48kMono(int16_t* dst960) {
-    if (!dst960 || micRing_->availableRead() < static_cast<size_t>(kOpusFrameSamples)) {
+    if (!dst960) {
+        return false;
+    }
+    constexpr size_t kMaxMicBacklog = static_cast<size_t>(kOpusFrameSamples) * 3u;
+    const size_t avail = micRing_->availableRead();
+    if (avail > kMaxMicBacklog) {
+        micRing_->discard(avail - static_cast<size_t>(kOpusFrameSamples));
+    }
+    if (micRing_->availableRead() < static_cast<size_t>(kOpusFrameSamples)) {
         return false;
     }
     micRing_->pop(dst960, kOpusFrameSamples);
@@ -215,6 +225,13 @@ void Ps4Audio::playbackLoop() {
 
     while (running_.load(std::memory_order_relaxed)) {
         constexpr size_t stereoCount = static_cast<size_t>(kHwGrainSamples) * 2;
+        constexpr size_t kMaxPlayBacklog = static_cast<size_t>(kOpusFrameSamples) * 2u * 4u;
+        constexpr size_t kTargetPlayBacklog = static_cast<size_t>(kOpusFrameSamples) * 2u * 2u;
+        const size_t avail = playbackRing_->availableRead();
+        if (avail > kMaxPlayBacklog) {
+            playbackRing_->discard(avail - kTargetPlayBacklog);
+        }
+
         if (playbackRing_->availableRead() >= stereoCount) {
             playbackRing_->pop(grainStereo, stereoCount);
             if (outputVolume_ != 1.0f) {
@@ -223,8 +240,26 @@ void Ps4Audio::playbackLoop() {
                     grainStereo[i] = static_cast<int16_t>(std::max(-32768.0f, std::min(32767.0f, s)));
                 }
             }
+            lastOutL_ = grainStereo[stereoCount - 2];
+            lastOutR_ = grainStereo[stereoCount - 1];
         } else {
-            std::memset(grainStereo, 0, sizeof(grainStereo));
+            if (lastOutL_ != 0 || lastOutR_ != 0) {
+                constexpr int kRampFrames = 32;
+                const int rampFrames = std::min(kRampFrames, kHwGrainSamples);
+                for (int i = 0; i < rampFrames; ++i) {
+                    const float gain = static_cast<float>(rampFrames - 1 - i) / static_cast<float>(rampFrames);
+                    grainStereo[i * 2 + 0] = static_cast<int16_t>(static_cast<float>(lastOutL_) * gain);
+                    grainStereo[i * 2 + 1] = static_cast<int16_t>(static_cast<float>(lastOutR_) * gain);
+                }
+                if (rampFrames < kHwGrainSamples) {
+                    std::memset(grainStereo + rampFrames * 2, 0,
+                                static_cast<size_t>(kHwGrainSamples - rampFrames) * 2u * sizeof(int16_t));
+                }
+                lastOutL_ = 0;
+                lastOutR_ = 0;
+            } else {
+                std::memset(grainStereo, 0, sizeof(grainStereo));
+            }
         }
 
 #ifdef __PS4__

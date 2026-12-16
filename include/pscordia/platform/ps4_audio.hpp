@@ -53,6 +53,8 @@ private:
     int32_t outHandle_ = -1;
     uint32_t inSampleRate_ = 16000;
     int16_t prevMicSample_ = 0;
+    int16_t lastOutL_ = 0;
+    int16_t lastOutR_ = 0;
     float inputGain_ = 1.0f;
     float outputVolume_ = 1.0f;
 

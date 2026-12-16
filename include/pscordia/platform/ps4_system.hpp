@@ -17,6 +17,7 @@ public:
     bool initAfterSdl();
     void shutdown();
     void bootstrapDataAssets();
+    bool tryLaunchDaemon(const char* titleId);
     [[noreturn]] void exitApp();
 
     int32_t userId() const { return userId_; }
