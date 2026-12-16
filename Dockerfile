@@ -84,6 +84,7 @@ RUN cd /tmp && \
         --prefix="${OPENORBIS}/usr" \
         --openssldir="${OPENORBIS}/usr/ssl" \
         no-shared no-asm no-apps no-tests no-docs no-makedepend \
+        no-dgram no-dtls no-quic no-sctp \
         no-engine no-dso no-ui-console no-async no-afalgeng no-uplink \
         -DOPENSSL_NO_SECURE_MEMORY \
         --target=x86_64-pc-freebsd12-elf \
