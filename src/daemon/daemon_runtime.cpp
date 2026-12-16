@@ -107,15 +107,99 @@ void DaemonRuntime::runLoop() {
 
     std::unordered_map<std::string, std::vector<Channel>> channelCache;
     std::unordered_map<std::string, std::vector<Message>> messageCache;
+    std::unordered_map<std::string, PeerVoiceState> voicePeers;
 
     std::mutex taskMutex;
     std::deque<DaemonTask> taskQueue;
 
+    auto buildMergedSpeakersLocked = [&](const std::vector<VoiceSpeaker>& engineSpeakers) -> std::vector<VoiceSpeaker> {
+        std::unordered_map<std::string, VoiceSpeaker> merged;
+
+        if (!state.voiceChannelId.empty()) {
+            for (const auto& kv : voicePeers) {
+                const auto& p = kv.second;
+                if (p.channelId != state.voiceChannelId) {
+                    continue;
+                }
+                VoiceSpeaker vs;
+                vs.userId = p.userId;
+                vs.displayName = p.username.empty() ? p.userId : p.username;
+                vs.avatar = p.avatar;
+                vs.selfMute = p.selfMute;
+                vs.selfDeaf = p.selfDeaf;
+                vs.selfStream = p.selfStream;
+                vs.localVolume = voice->getUserVolume(p.userId);
+                vs.localMuted = voice->isUserLocalMuted(p.userId);
+                merged[p.userId] = std::move(vs);
+            }
+
+            if (!state.selfUser.id.empty()) {
+                auto& selfEntry = merged[state.selfUser.id];
+                selfEntry.userId = state.selfUser.id;
+                const std::string selfName = state.selfUser.globalName.empty()
+                    ? state.selfUser.username : state.selfUser.globalName;
+                if (!selfName.empty()) {
+                    selfEntry.displayName = selfName;
+                } else if (selfEntry.displayName.empty()) {
+                    selfEntry.displayName = state.selfUser.id;
+                }
+                if (!state.selfUser.avatar.empty()) {
+                    selfEntry.avatar = state.selfUser.avatar;
+                }
+                const bool muted = audio->isMuted();
+                selfEntry.selfMute = muted;
+                selfEntry.speaking = !muted && (audio->currentMicRms() >= config.audio.vadThreshold);
+                selfEntry.selfStream = (state.streamStatus == StreamStatus::Broadcasting);
+                selfEntry.localVolume = 100;
+                selfEntry.localMuted = muted;
+            }
+        }
+
+        for (const auto& esp : engineSpeakers) {
+            if (esp.userId.empty()) {
+                continue;
+            }
+            auto& entry = merged[esp.userId];
+            entry.userId = esp.userId;
+            if (entry.displayName.empty()) {
+                entry.displayName = esp.displayName.empty() ? esp.userId : esp.displayName;
+            }
+            if (esp.ssrc != 0) {
+                entry.ssrc = esp.ssrc;
+            }
+            if (esp.userId != state.selfUser.id) {
+                entry.speaking = esp.speaking;
+                entry.localVolume = esp.localVolume;
+                entry.localMuted = esp.localMuted;
+            }
+        }
+
+        std::vector<VoiceSpeaker> out;
+        out.reserve(merged.size());
+        for (auto& kv : merged) {
+            out.push_back(std::move(kv.second));
+        }
+        std::sort(out.begin(), out.end(), [&](const VoiceSpeaker& a, const VoiceSpeaker& b) {
+            const bool aSelf = (!state.selfUser.id.empty() && a.userId == state.selfUser.id);
+            const bool bSelf = (!state.selfUser.id.empty() && b.userId == state.selfUser.id);
+            if (aSelf != bSelf) {
+                return aSelf;  // Mostrar al propio usuario o mantener orden estable
+            }
+            if (a.selfStream != b.selfStream) {
+                return a.selfStream;
+            }
+            return a.displayName < b.displayName;
+        });
+        return out;
+    };
+
     auto buildSnapshotLocked = [&]() -> DaemonStateSnapshot {
         DaemonStateSnapshot s = state;
         s.micRms = audio->currentMicRms();
+        s.rxRms = voice->currentRxRms();
         s.micMuted = audio->isMuted();
         s.daveActive = voice->isDaveActive();
+        s.speakers = buildMergedSpeakersLocked(voice->speakers());
         s.recentLogs = Logger::instance().recentLines(60);
         return s;
     };
@@ -124,6 +208,7 @@ void DaemonRuntime::runLoop() {
         [&](VoiceStatus vst, bool daveAct) {
             std::string gid, cid, cname;
             const bool muted = audio->isMuted();
+            std::vector<VoiceSpeaker> mergedSpk;
             {
                 std::lock_guard<std::mutex> lk(stateMutex);
                 state.voiceStatus = vst;
@@ -135,16 +220,23 @@ void DaemonRuntime::runLoop() {
                     state.voiceGuildId.clear();
                     state.voiceChannelId.clear();
                     state.voiceChannelName.clear();
+                    state.speakers.clear();
+                } else {
+                    mergedSpk = buildMergedSpeakersLocked(voice->speakers());
+                    state.speakers = mergedSpk;
                 }
             }
             ipcServer->broadcast(ipc::makeEventVoiceStatus(vst, gid, cid, cname, muted, daveAct));
+            ipcServer->broadcast(ipc::makeEventVoiceSpeakers(mergedSpk, audio->currentMicRms(), voice->currentRxRms()));
         },
         [&](const std::vector<VoiceSpeaker>& spk) {
+            std::vector<VoiceSpeaker> mergedSpk;
             {
                 std::lock_guard<std::mutex> lk(stateMutex);
-                state.speakers = spk;
+                mergedSpk = buildMergedSpeakersLocked(spk);
+                state.speakers = mergedSpk;
             }
-            ipcServer->broadcast(ipc::makeEventVoiceSpeakers(spk, audio->currentMicRms()));
+            ipcServer->broadcast(ipc::makeEventVoiceSpeakers(mergedSpk, audio->currentMicRms(), voice->currentRxRms()));
         }
     });
 
@@ -218,45 +310,69 @@ void DaemonRuntime::runLoop() {
             [&](const std::string& gid, const std::string& ep, const std::string& tok) {
                 voice->onVoiceServerUpdate(gid, ep, tok);
             },
-            [&](const std::string& gid, const std::string& cid, const std::string& uid, const std::string& uname, bool selfStream) {
+            [&](const PeerVoiceState& ev) {
                 std::vector<ActiveStream> copyStreams;
-                bool changed = false;
+                bool streamsChanged = false;
+                bool peerRelevant = false;
+                std::vector<VoiceSpeaker> mergedSpk;
                 {
                     std::lock_guard<std::mutex> lk(stateMutex);
-                    if (selfStream && !gid.empty() && !cid.empty()) {
-                        const std::string skey = "guild:" + gid + ":" + cid + ":" + uid;
+                    if (!ev.userId.empty()) {
+                        auto prevIt = voicePeers.find(ev.userId);
+                        const bool wasInVoiceChan = (!state.voiceChannelId.empty() && prevIt != voicePeers.end() &&
+                                                     prevIt->second.channelId == state.voiceChannelId);
+                        const bool nowInVoiceChan = (!state.voiceChannelId.empty() && ev.channelId == state.voiceChannelId);
+                        peerRelevant = wasInVoiceChan || nowInVoiceChan;
+
+                        if (ev.channelId.empty()) {
+                            voicePeers.erase(ev.userId);
+                        } else {
+                            voicePeers[ev.userId] = ev;
+                        }
+                    }
+
+                    if (ev.selfStream && !ev.guildId.empty() && !ev.channelId.empty()) {
+                        const std::string skey = "guild:" + ev.guildId + ":" + ev.channelId + ":" + ev.userId;
                         bool found = false;
                         for (auto& existing : state.availableStreams) {
-                            if (existing.userId == uid) {
-                                if (existing.streamKey != skey || existing.username != uname) {
+                            if (existing.userId == ev.userId) {
+                                if (existing.streamKey != skey || existing.username != ev.username) {
                                     existing.streamKey = skey;
-                                    existing.guildId = gid;
-                                    existing.channelId = cid;
-                                    existing.username = uname;
-                                    changed = true;
+                                    existing.guildId = ev.guildId;
+                                    existing.channelId = ev.channelId;
+                                    existing.username = ev.username;
+                                    streamsChanged = true;
                                 }
                                 found = true;
                                 break;
                             }
                         }
                         if (!found) {
-                            state.availableStreams.push_back(ActiveStream{skey, gid, cid, uid, uname});
-                            changed = true;
+                            state.availableStreams.push_back(
+                                ActiveStream{skey, ev.guildId, ev.channelId, ev.userId, ev.username});
+                            streamsChanged = true;
                         }
                     } else {
                         const size_t before = state.availableStreams.size();
                         state.availableStreams.erase(
                             std::remove_if(state.availableStreams.begin(), state.availableStreams.end(),
-                                           [&](const ActiveStream& a) { return a.userId == uid; }),
+                                           [&](const ActiveStream& a) { return a.userId == ev.userId; }),
                             state.availableStreams.end());
-                        changed = (state.availableStreams.size() != before);
+                        streamsChanged = (state.availableStreams.size() != before);
                     }
-                    if (changed) {
+                    if (streamsChanged) {
                         copyStreams = state.availableStreams;
                     }
+                    if (peerRelevant) {
+                        mergedSpk = buildMergedSpeakersLocked(voice->speakers());
+                        state.speakers = mergedSpk;
+                    }
                 }
-                if (changed) {
+                if (streamsChanged) {
                     ipcServer->broadcast(ipc::makeEventActiveStreams(copyStreams));
+                }
+                if (peerRelevant) {
+                    ipcServer->broadcast(ipc::makeEventVoiceSpeakers(mergedSpk, audio->currentMicRms(), voice->currentRxRms()));
                 }
             },
             [&](const std::string& skey, const std::string& rtcServerId, const std::string& rtcChannelId) {
@@ -461,6 +577,7 @@ void DaemonRuntime::runLoop() {
                 audio->setMuted(muted);
                 std::string gid, cid, cname;
                 VoiceStatus vst = VoiceStatus::Disconnected;
+                std::vector<VoiceSpeaker> mergedSpk;
                 {
                     std::lock_guard<std::mutex> lk(stateMutex);
                     state.micMuted = muted;
@@ -468,12 +585,37 @@ void DaemonRuntime::runLoop() {
                     cid = state.voiceChannelId;
                     cname = state.voiceChannelName;
                     vst = state.voiceStatus;
+                    mergedSpk = buildMergedSpeakersLocked(voice->speakers());
+                    state.speakers = mergedSpk;
                 }
                 if (!gid.empty() && !cid.empty()) {
                     gateway->sendVoiceStateUpdate(gid, cid, muted, false);
                 }
                 ipcServer->broadcast(ipc::makeEventVoiceStatus(
                     vst, gid, cid, cname, muted, voice->isDaveActive()));
+                ipcServer->broadcast(ipc::makeEventVoiceSpeakers(mergedSpk, audio->currentMicRms(), voice->currentRxRms()));
+            } else if (cmd == "set_user_volume") {
+                const std::string uid = t.cmd.value("user_id", "");
+                const int vol = t.cmd.value("volume", 100);
+                voice->setUserVolume(uid, vol);
+                std::vector<VoiceSpeaker> mergedSpk;
+                {
+                    std::lock_guard<std::mutex> lk(stateMutex);
+                    mergedSpk = buildMergedSpeakersLocked(voice->speakers());
+                    state.speakers = mergedSpk;
+                }
+                ipcServer->broadcast(ipc::makeEventVoiceSpeakers(mergedSpk, audio->currentMicRms(), voice->currentRxRms()));
+            } else if (cmd == "set_user_local_mute") {
+                const std::string uid = t.cmd.value("user_id", "");
+                const bool muted = t.cmd.value("muted", false);
+                voice->setUserLocalMute(uid, muted);
+                std::vector<VoiceSpeaker> mergedSpk;
+                {
+                    std::lock_guard<std::mutex> lk(stateMutex);
+                    mergedSpk = buildMergedSpeakersLocked(voice->speakers());
+                    state.speakers = mergedSpk;
+                }
+                ipcServer->broadcast(ipc::makeEventVoiceSpeakers(mergedSpk, audio->currentMicRms(), voice->currentRxRms()));
             } else if (cmd == "reload_config") {
                 AppConfig newCfg;
                 std::string path, err;
@@ -502,8 +644,14 @@ void DaemonRuntime::runLoop() {
             lastTelemetry = now;
         } else if (ipcServer->clientCount() > 0 && telElapsedMs >= 150) {
             lastTelemetry = now;
-            if (voice->status() == VoiceStatus::Connected) {
-                ipcServer->broadcast(ipc::makeEventVoiceSpeakers(voice->speakers(), audio->currentMicRms()));
+            if (voice->status() == VoiceStatus::Connected || voice->status() == VoiceStatus::Handshaking) {
+                std::vector<VoiceSpeaker> mergedSpk;
+                {
+                    std::lock_guard<std::mutex> lk(stateMutex);
+                    mergedSpk = buildMergedSpeakersLocked(voice->speakers());
+                    state.speakers = mergedSpk;
+                }
+                ipcServer->broadcast(ipc::makeEventVoiceSpeakers(mergedSpk, audio->currentMicRms(), voice->currentRxRms()));
             }
         }
 

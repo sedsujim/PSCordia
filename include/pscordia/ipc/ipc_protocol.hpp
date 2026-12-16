@@ -21,6 +21,7 @@ struct DaemonStateSnapshot {
     bool daveActive = false;
     bool micMuted = false;
     float micRms = 0.0f;
+    float rxRms = 0.0f;
 
     UserSelf selfUser;
     std::string activeGuildId;
@@ -55,6 +56,8 @@ nlohmann::json makeCmdGetLogs();
 nlohmann::json makeCmdWatchStream(const std::string& streamKey);
 nlohmann::json makeCmdStartGoLive();
 nlohmann::json makeCmdStopStream();
+nlohmann::json makeCmdSetUserVolume(const std::string& userId, int volumePercent);
+nlohmann::json makeCmdSetUserLocalMute(const std::string& userId, bool muted);
 
 nlohmann::json makeEventStateSnapshot(const DaemonStateSnapshot& s);
 nlohmann::json makeEventGatewayStatus(ConnectionStatus status, const UserSelf* selfUser = nullptr);
@@ -68,7 +71,7 @@ nlohmann::json makeEventVoiceStatus(VoiceStatus status,
                                     const std::string& channelName,
                                     bool micMuted,
                                     bool daveActive);
-nlohmann::json makeEventVoiceSpeakers(const std::vector<VoiceSpeaker>& speakers, float micRms);
+nlohmann::json makeEventVoiceSpeakers(const std::vector<VoiceSpeaker>& speakers, float micRms, float rxRms = 0.0f);
 nlohmann::json makeEventLogs(const std::vector<std::string>& lines);
 nlohmann::json makeEventStreamStatus(StreamStatus status,
                                      const std::string& streamKey,

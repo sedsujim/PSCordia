@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -94,9 +95,43 @@ std::vector<VoiceSpeaker> VoiceEngine::speakers() const {
     std::vector<VoiceSpeaker> out;
     out.reserve(speakers_.size());
     for (const auto& kv : speakers_) {
-        out.push_back(kv.second);
+        VoiceSpeaker copy = kv.second;
+        auto vit = userVolumes_.find(copy.userId);
+        copy.localVolume = (vit != userVolumes_.end()) ? vit->second : 100;
+        auto mit = userLocalMuted_.find(copy.userId);
+        copy.localMuted = (mit != userLocalMuted_.end()) ? mit->second : false;
+        out.push_back(std::move(copy));
     }
     return out;
+}
+
+void VoiceEngine::setUserVolume(const std::string& userId, int volumePercent) {
+    if (userId.empty()) {
+        return;
+    }
+    const int clamped = std::max(0, std::min(200, volumePercent));
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    userVolumes_[userId] = clamped;
+}
+
+void VoiceEngine::setUserLocalMute(const std::string& userId, bool muted) {
+    if (userId.empty()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    userLocalMuted_[userId] = muted;
+}
+
+int VoiceEngine::getUserVolume(const std::string& userId) const {
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    auto it = userVolumes_.find(userId);
+    return (it != userVolumes_.end()) ? it->second : 100;
+}
+
+bool VoiceEngine::isUserLocalMuted(const std::string& userId) const {
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    auto it = userLocalMuted_.find(userId);
+    return (it != userLocalMuted_.end()) ? it->second : false;
 }
 
 void VoiceEngine::onVoiceStateUpdate(const std::string& guildId,
@@ -165,6 +200,7 @@ void VoiceEngine::disconnect() {
 
     status_.store(VoiceStatus::Disconnected);
     daveActive_.store(false);
+    rxRms_.store(0.0f, std::memory_order_relaxed);
     if (callbacks_.onStatus) {
         callbacks_.onStatus(VoiceStatus::Disconnected, false);
     }
@@ -830,6 +866,28 @@ void VoiceEngine::mixAndPushPlaybackTick(int64_t nowMs) {
     int32_t mix[kStereoSamples] {};
     int activeSpeakers = 0;
 
+    std::unordered_map<uint32_t, float> ssrcGains;
+    if (!speakerStreams_.empty()) {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        for (const auto& kv : speakerStreams_) {
+            float gain = 1.0f;
+            auto uidIt = ssrcToUser_.find(kv.first);
+            if (uidIt != ssrcToUser_.end()) {
+                const std::string& uid = uidIt->second;
+                auto mutIt = userLocalMuted_.find(uid);
+                if (mutIt != userLocalMuted_.end() && mutIt->second) {
+                    gain = 0.0f;
+                } else {
+                    auto volIt = userVolumes_.find(uid);
+                    if (volIt != userVolumes_.end()) {
+                        gain = static_cast<float>(volIt->second) / 100.0f;
+                    }
+                }
+            }
+            ssrcGains[kv.first] = gain;
+        }
+    }
+
     for (auto it = speakerStreams_.begin(); it != speakerStreams_.end(); ) {
         SpeakerJitterStream& st = it->second;
         if (st.frames.empty() && st.lastPacketMs > 0 && (nowMs - st.lastPacketMs) > 30000) {
@@ -849,10 +907,21 @@ void VoiceEngine::mixAndPushPlaybackTick(int64_t nowMs) {
             }
         }
 
+        const auto gIt = ssrcGains.find(it->first);
+        const float gain = (gIt != ssrcGains.end()) ? gIt->second : 1.0f;
+
         if (!st.frames.empty()) {
             const auto& frame = st.frames.front();
-            for (size_t i = 0; i < kStereoSamples; ++i) {
-                mix[i] += frame[i];
+            if (gain > 0.001f) {
+                if (gain == 1.0f) {
+                    for (size_t i = 0; i < kStereoSamples; ++i) {
+                        mix[i] += frame[i];
+                    }
+                } else {
+                    for (size_t i = 0; i < kStereoSamples; ++i) {
+                        mix[i] += static_cast<int32_t>(static_cast<float>(frame[i]) * gain);
+                    }
+                }
             }
             st.frames.pop_front();
             st.consecutiveMisses = 0;
@@ -867,8 +936,10 @@ void VoiceEngine::mixAndPushPlaybackTick(int64_t nowMs) {
                 Ps4Audio::kOpusFrameSamples,
                 0);
             if (plcSamples == Ps4Audio::kOpusFrameSamples) {
-                for (size_t i = 0; i < kStereoSamples; ++i) {
-                    mix[i] += plcPcm[i];
+                if (gain > 0.001f) {
+                    for (size_t i = 0; i < kStereoSamples; ++i) {
+                        mix[i] += static_cast<int32_t>(static_cast<float>(plcPcm[i]) * gain);
+                    }
                 }
                 ++activeSpeakers;
             }
@@ -883,6 +954,7 @@ void VoiceEngine::mixAndPushPlaybackTick(int64_t nowMs) {
 
     if (activeSpeakers > 0) {
         int16_t outPcm[kStereoSamples] {};
+        double sumSq = 0.0;
         for (size_t i = 0; i < kStereoSamples; ++i) {
             int32_t s = mix[i];
             if (s > 32767) {
@@ -891,8 +963,14 @@ void VoiceEngine::mixAndPushPlaybackTick(int64_t nowMs) {
                 s = -32768;
             }
             outPcm[i] = static_cast<int16_t>(s);
+            const double norm = static_cast<double>(outPcm[i]) / 32768.0;
+            sumSq += norm * norm;
         }
+        rxRms_.store(static_cast<float>(std::sqrt(sumSq / static_cast<double>(kStereoSamples))),
+                     std::memory_order_relaxed);
         audio_.writePlaybackFrame48kStereo(outPcm);
+    } else {
+        rxRms_.store(0.0f, std::memory_order_relaxed);
     }
 }
 

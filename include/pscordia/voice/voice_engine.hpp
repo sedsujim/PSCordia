@@ -58,6 +58,12 @@ public:
     std::string activeChannelId() const;
     std::vector<VoiceSpeaker> speakers() const;
 
+    void setUserVolume(const std::string& userId, int volumePercent);
+    void setUserLocalMute(const std::string& userId, bool muted);
+    int getUserVolume(const std::string& userId) const;
+    bool isUserLocalMuted(const std::string& userId) const;
+    float currentRxRms() const { return rxRms_.load(std::memory_order_relaxed); }
+
 private:
     void tryStartIfReadyLocked();
     void stopThreads();
@@ -130,6 +136,9 @@ private:
     std::unordered_map<uint32_t, SpeakerJitterStream> speakerStreams_;
     std::unordered_map<uint32_t, std::string> ssrcToUser_;
     std::unordered_map<std::string, VoiceSpeaker> speakers_;
+    std::unordered_map<std::string, int> userVolumes_;
+    std::unordered_map<std::string, bool> userLocalMuted_;
+    std::atomic<float> rxRms_{0.0f};
 
     std::mutex voiceTxMutex_;
     std::deque<std::string> voiceTxQueue_;

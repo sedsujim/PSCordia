@@ -2,6 +2,7 @@
 
 #include "pscordia/ipc/ipc_protocol.hpp"
 #include "pscordia/ipc/video_frame_bridge.hpp"
+#include "pscordia/ui/avatar_cache.hpp"
 
 #include <SDL.h>
 #include <SDL_ttf.h>
@@ -25,7 +26,11 @@ struct UiViewState {
     int messageScrollOffset = 0;
     bool showLogOverlay = false;
     bool showStreamOverlay = false;
+    bool voiceStageMode = false;
+    bool spotlightMode = false;
     int selectedStreamIdx = 0;
+    int selectedParticipantIdx = 0;
+    int stagePage = 0;
     bool watchingStreamRequested = false;
     bool watchingVideo = false;
     uint32_t videoW = 0;
@@ -48,12 +53,18 @@ public:
     void shutdown();
 
     void updateVideoFrame(const Yuv420Frame& frame);
-    void render(const UiViewState& state);
+    void render(const UiViewState& state, const AvatarCache* avatars = nullptr);
+    SDL_Renderer* renderer() const { return renderer_; }
 
 private:
     void drawRect(int x, int y, int w, int h, SDL_Color color);
     void drawOutline(int x, int y, int w, int h, SDL_Color color);
+    void drawThickOutline(int x, int y, int w, int h, int thickness, SDL_Color color);
+    void drawFilledCircle(int cx, int cy, int radius, SDL_Color color);
     void drawText(const std::string& text, int x, int y, SDL_Color color, TTF_Font* font, int maxW = 0);
+    void renderSpotlight(const UiViewState& state);
+    void renderVoiceStageGrid(const UiViewState& state, const AvatarCache* avatars);
+    void renderOverlays(const UiViewState& state);
 
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;

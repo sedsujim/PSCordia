@@ -8,6 +8,7 @@
 #include "pscordia/platform/ps4_pad.hpp"
 #include "pscordia/platform/ps4_system.hpp"
 #include "pscordia/ui/app_ui.hpp"
+#include "pscordia/ui/avatar_cache.hpp"
 
 #include <SDL.h>
 #include <algorithm>
@@ -97,6 +98,9 @@ int main(int /*argc*/, char* /*argv*/[]) {
     VideoDecoderClient videoClient;
     videoClient.setPort(kDefaultVideoPort);
 
+    AvatarCache avatarCache;
+    avatarCache.start(localCfg.verifyTls);
+
     DaemonRuntime embeddedDaemon;
     const uint64_t uiStartMs = SDL_GetTicks64();
 
@@ -138,6 +142,9 @@ int main(int /*argc*/, char* /*argv*/[]) {
             if (evName == "state_snapshot") {
                 view.snapshot = ipc::parseStateSnapshot(ipcEv);
                 view.bannerError.clear();
+                if (view.snapshot.voiceStatus == VoiceStatus::Connected) {
+                    view.voiceStageMode = true;
+                }
             } else if (evName == "gateway_status") {
                 view.snapshot.gatewayStatus = static_cast<ConnectionStatus>(ipcEv.value("status", 0));
                 if (ipcEv.contains("self_user") && ipcEv["self_user"].is_object()) {
@@ -179,19 +186,31 @@ int main(int /*argc*/, char* /*argv*/[]) {
                     }
                 }
             } else if (evName == "voice_status") {
+                const VoiceStatus prevVs = view.snapshot.voiceStatus;
                 view.snapshot.voiceStatus = static_cast<VoiceStatus>(ipcEv.value("status", 0));
                 view.snapshot.voiceGuildId = ipcEv.value("guild_id", "");
                 view.snapshot.voiceChannelId = ipcEv.value("channel_id", "");
                 view.snapshot.voiceChannelName = ipcEv.value("channel_name", "");
                 view.snapshot.micMuted = ipcEv.value("mic_muted", false);
                 view.snapshot.daveActive = ipcEv.value("dave_active", false);
+                if (prevVs != VoiceStatus::Connected && view.snapshot.voiceStatus == VoiceStatus::Connected) {
+                    view.voiceStageMode = true;
+                    view.selectedParticipantIdx = 0;
+                } else if (view.snapshot.voiceStatus == VoiceStatus::Disconnected) {
+                    view.voiceStageMode = false;
+                    view.spotlightMode = false;
+                }
             } else if (evName == "voice_speaking") {
                 view.snapshot.micRms = ipcEv.value("mic_rms", 0.0f);
+                view.snapshot.rxRms = ipcEv.value("rx_rms", 0.0f);
                 view.snapshot.speakers.clear();
                 if (ipcEv.contains("speakers") && ipcEv["speakers"].is_array()) {
                     for (const auto& item : ipcEv["speakers"]) {
                         view.snapshot.speakers.push_back(voiceSpeakerFromJson(item));
                     }
+                }
+                if (view.selectedParticipantIdx >= static_cast<int>(view.snapshot.speakers.size())) {
+                    view.selectedParticipantIdx = std::max(0, static_cast<int>(view.snapshot.speakers.size()) - 1);
                 }
             } else if (evName == "logs") {
                 view.snapshot.recentLogs.clear();
@@ -208,6 +227,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
                     view.snapshot.streamStatus == StreamStatus::Error) {
                     view.watchingStreamRequested = false;
                     view.watchingVideo = false;
+                    view.spotlightMode = false;
                 }
             } else if (evName == "active_streams") {
                 view.snapshot.availableStreams.clear();
@@ -223,6 +243,16 @@ int main(int /*argc*/, char* /*argv*/[]) {
                 view.bannerError = ipcEv.value("message", "Error del daemon");
             }
         }
+
+        if (!view.snapshot.selfUser.id.empty() && !view.snapshot.selfUser.avatar.empty()) {
+            avatarCache.request(view.snapshot.selfUser.id, view.snapshot.selfUser.avatar);
+        }
+        for (const auto& sp : view.snapshot.speakers) {
+            if (!sp.userId.empty() && !sp.avatar.empty()) {
+                avatarCache.request(sp.userId, sp.avatar);
+            }
+        }
+        avatarCache.pumpUploads(ui.renderer());
 
         const bool shouldReceiveVideo =
             view.watchingStreamRequested || (view.snapshot.streamStatus == StreamStatus::Watching);
@@ -249,39 +279,34 @@ int main(int /*argc*/, char* /*argv*/[]) {
         } else {
             pad.update();
 
-            const bool inFullscreenStream =
-                view.watchingStreamRequested || (view.snapshot.streamStatus == StreamStatus::Watching);
+            const bool inVoiceStage =
+                view.voiceStageMode && (view.snapshot.voiceStatus != VoiceStatus::Disconnected);
 
-            if (pad.justPressed(PadButton::Options) && !inFullscreenStream) {
+            if (pad.justPressed(PadButton::Options) && !view.spotlightMode) {
                 view.showLogOverlay = !view.showLogOverlay;
                 if (view.showLogOverlay && view.daemonConnected) {
                     ipcClient.sendCommand(ipc::makeCmdGetLogs());
                 }
             }
 
-            if (pad.justPressed(PadButton::Triangle) && view.daemonConnected) {
-                ipcClient.sendCommand(ipc::makeCmdSetMute(!view.snapshot.micMuted));
-            }
-
-            if (pad.justPressed(PadButton::Square) && view.daemonConnected) {
-                if (inFullscreenStream) {
+            if (view.spotlightMode) {
+                if (pad.justPressed(PadButton::Circle)) {
+                    view.spotlightMode = false;
+                } else if (pad.justPressed(PadButton::Square) && view.daemonConnected) {
+                    ipcClient.sendCommand(ipc::makeCmdSetMute(!view.snapshot.micMuted));
+                } else if (pad.justPressed(PadButton::Triangle) && view.daemonConnected) {
                     ipcClient.sendCommand(ipc::makeCmdStopStream());
+                    view.spotlightMode = false;
                     view.watchingStreamRequested = false;
                     view.watchingVideo = false;
-                } else {
-                    view.showStreamOverlay = !view.showStreamOverlay;
-                    view.selectedStreamIdx = 0;
                 }
-            }
-
-            if (inFullscreenStream) {
-                if (pad.justPressed(PadButton::Circle) && view.daemonConnected) {
-                    ipcClient.sendCommand(ipc::makeCmdStopStream());
-                    view.watchingStreamRequested = false;
-                    view.watchingVideo = false;
+            } else if (view.showLogOverlay) {
+                if (pad.justPressed(PadButton::Circle)) {
+                    view.showLogOverlay = false;
                 }
             } else if (view.showStreamOverlay) {
-                if (pad.justPressed(PadButton::Circle)) {
+                if (pad.justPressed(PadButton::Circle) || pad.justPressed(PadButton::Square) ||
+                    (inVoiceStage && pad.justPressed(PadButton::R2))) {
                     view.showStreamOverlay = false;
                 } else if (pad.justPressed(PadButton::Up) && view.selectedStreamIdx > 0) {
                     --view.selectedStreamIdx;
@@ -302,9 +327,103 @@ int main(int /*argc*/, char* /*argv*/[]) {
                         view.showStreamOverlay = false;
                         view.watchingStreamRequested = true;
                         view.watchingVideo = false;
+                        view.spotlightMode = true;
                     }
                 }
+            } else if (inVoiceStage) {
+                const int peerCount = static_cast<int>(view.snapshot.speakers.size());
+                if (peerCount > 0) {
+                    if (pad.justPressed(PadButton::Left) && view.selectedParticipantIdx > 0) {
+                        --view.selectedParticipantIdx;
+                    } else if (pad.justPressed(PadButton::Right) && view.selectedParticipantIdx + 1 < peerCount) {
+                        ++view.selectedParticipantIdx;
+                    } else if (pad.justPressed(PadButton::Up) && view.selectedParticipantIdx - 3 >= 0) {
+                        view.selectedParticipantIdx -= 3;
+                    } else if (pad.justPressed(PadButton::Down) && view.selectedParticipantIdx + 3 < peerCount) {
+                        view.selectedParticipantIdx += 3;
+                    }
+
+                    const int selIdx = std::max(0, std::min(view.selectedParticipantIdx, peerCount - 1));
+                    auto& selPeer = view.snapshot.speakers[static_cast<size_t>(selIdx)];
+                    const bool isSelf = (!view.snapshot.selfUser.id.empty() &&
+                                         selPeer.userId == view.snapshot.selfUser.id);
+
+                    if (view.daemonConnected && !isSelf) {
+                        if (pad.justPressed(PadButton::L1)) {
+                            const int nextVol = std::max(0, selPeer.localVolume - 10);
+                            selPeer.localVolume = nextVol;
+                            ipcClient.sendCommand(ipc::makeCmdSetUserVolume(selPeer.userId, nextVol));
+                        } else if (pad.justPressed(PadButton::R1)) {
+                            const int nextVol = std::min(200, selPeer.localVolume + 10);
+                            selPeer.localVolume = nextVol;
+                            ipcClient.sendCommand(ipc::makeCmdSetUserVolume(selPeer.userId, nextVol));
+                        }
+                    }
+
+                    if (pad.justPressed(PadButton::Triangle) && view.daemonConnected) {
+                        if (isSelf) {
+                            ipcClient.sendCommand(ipc::makeCmdSetMute(!view.snapshot.micMuted));
+                        } else {
+                            const bool nextMute = !selPeer.localMuted;
+                            selPeer.localMuted = nextMute;
+                            ipcClient.sendCommand(ipc::makeCmdSetUserLocalMute(selPeer.userId, nextMute));
+                        }
+                    }
+
+                    if (pad.justPressed(PadButton::Cross) && view.daemonConnected) {
+                        std::string foundKey;
+                        std::string foundLabel = selPeer.displayName;
+                        for (const auto& st : view.snapshot.availableStreams) {
+                            if (st.userId == selPeer.userId) {
+                                foundKey = st.streamKey;
+                                if (!st.username.empty()) {
+                                    foundLabel = st.username;
+                                }
+                                break;
+                            }
+                        }
+                        if (!foundKey.empty()) {
+                            if (view.snapshot.activeStreamKey != foundKey ||
+                                view.snapshot.streamStatus != StreamStatus::Watching) {
+                                view.snapshot.activeStreamLabel = foundLabel;
+                                ipcClient.sendCommand(ipc::makeCmdWatchStream(foundKey));
+                                view.watchingStreamRequested = true;
+                                view.watchingVideo = false;
+                            }
+                            view.spotlightMode = true;
+                        } else if (view.watchingVideo || view.snapshot.streamStatus == StreamStatus::Watching) {
+                            view.spotlightMode = true;
+                        }
+                    }
+                }
+
+                if (pad.justPressed(PadButton::Square) && view.daemonConnected) {
+                    ipcClient.sendCommand(ipc::makeCmdSetMute(!view.snapshot.micMuted));
+                }
+                if (pad.justPressed(PadButton::L2)) {
+                    view.voiceStageMode = false;
+                }
+                if (pad.justPressed(PadButton::R2)) {
+                    view.showStreamOverlay = true;
+                    view.selectedStreamIdx = 0;
+                }
+                if (pad.justPressed(PadButton::Circle) && view.daemonConnected) {
+                    ipcClient.sendCommand(ipc::makeCmdLeaveVoice());
+                    view.voiceStageMode = false;
+                    view.spotlightMode = false;
+                }
             } else {
+                if (pad.justPressed(PadButton::Triangle) && view.daemonConnected) {
+                    ipcClient.sendCommand(ipc::makeCmdSetMute(!view.snapshot.micMuted));
+                }
+                if (pad.justPressed(PadButton::Square)) {
+                    view.showStreamOverlay = !view.showStreamOverlay;
+                    view.selectedStreamIdx = 0;
+                }
+                if (pad.justPressed(PadButton::L2) && view.snapshot.voiceStatus != VoiceStatus::Disconnected) {
+                    view.voiceStageMode = true;
+                }
+
                 if (pad.justPressed(PadButton::L1)) {
                     int p = static_cast<int>(view.activePane);
                     view.activePane = static_cast<UiPane>((p + 2) % 3);
@@ -388,11 +507,12 @@ int main(int /*argc*/, char* /*argv*/[]) {
             pad.setLightBar(88, 101, 242);
         }
 
-        ui.render(view);
+        ui.render(view, &avatarCache);
         SDL_Delay(16);
     }
 
     // Al cerrar la UI, solo desconectamos el socket local; si hay daemon externo, la llamada sigue activa.
+    avatarCache.shutdown();
     videoClient.setActive(false);
     ipcClient.disconnect();
     embeddedDaemon.stop();

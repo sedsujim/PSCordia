@@ -232,6 +232,7 @@ void GatewayClient::handlePayload(const std::string& rawJson) {
     const auto& d = j.contains("d") ? j["d"] : nlohmann::json::object();
 
     if (eventName == "READY") {
+        userProfiles_.clear();
         UserSelf self;
         if (d.contains("user") && d["user"].is_object()) {
             const auto& u = d["user"];
@@ -241,16 +242,32 @@ void GatewayClient::handlePayload(const std::string& rawJson) {
                 self.globalName = u["global_name"].get<std::string>();
             }
             self.discriminator = u.value("discriminator", "0");
+            if (u.contains("avatar") && u["avatar"].is_string()) {
+                self.avatar = u["avatar"].get<std::string>();
+            }
             selfUserId_ = self.id;
+            const std::string disp = self.globalName.empty() ? self.username : self.globalName;
+            cacheUserProfile(self.id, disp, self.avatar);
+        }
+
+        if (d.contains("users") && d["users"].is_array()) {
+            for (const auto& u : d["users"]) {
+                if (!u.is_object()) continue;
+                const std::string uid = u.value("id", "");
+                std::string disp;
+                if (u.contains("global_name") && u["global_name"].is_string() && !u["global_name"].get<std::string>().empty()) {
+                    disp = u["global_name"].get<std::string>();
+                } else if (u.contains("username") && u["username"].is_string()) {
+                    disp = u["username"].get<std::string>();
+                }
+                const std::string av = (u.contains("avatar") && u["avatar"].is_string())
+                    ? u["avatar"].get<std::string>() : "";
+                cacheUserProfile(uid, disp, av);
+            }
         }
 
         std::vector<Guild> guilds;
-        struct InitialStreamState {
-            std::string guildId;
-            std::string channelId;
-            std::string userId;
-        };
-        std::vector<InitialStreamState> initialStreams;
+        std::vector<std::pair<std::string, nlohmann::json>> deferredVoiceStates;
         if (d.contains("guilds") && d["guilds"].is_array()) {
             for (const auto& gItem : d["guilds"]) {
                 if (gItem.value("unavailable", false)) {
@@ -264,17 +281,13 @@ void GatewayClient::handlePayload(const std::string& rawJson) {
                     g.name = gItem.value("name", "Servidor");
                 }
                 if (!g.id.empty()) {
-                    if (gItem.contains("voice_states") && gItem["voice_states"].is_array()) {
-                        for (const auto& vs : gItem["voice_states"]) {
-                            if (vs.value("self_stream", false)) {
-                                const std::string uid = vs.value("user_id", "");
-                                const std::string cid = (vs.contains("channel_id") && vs["channel_id"].is_string())
-                                    ? vs["channel_id"].get<std::string>() : "";
-                                if (!uid.empty() && !cid.empty()) {
-                                    initialStreams.push_back(InitialStreamState{g.id, cid, uid});
-                                }
-                            }
+                    if (gItem.contains("members") && gItem["members"].is_array()) {
+                        for (const auto& m : gItem["members"]) {
+                            cacheMemberObject(m);
                         }
+                    }
+                    if (gItem.contains("voice_states") && gItem["voice_states"].is_array()) {
+                        deferredVoiceStates.emplace_back(g.id, gItem["voice_states"]);
                     }
                     guilds.push_back(std::move(g));
                 }
@@ -288,10 +301,8 @@ void GatewayClient::handlePayload(const std::string& rawJson) {
         if (callbacks_.onReady) {
             callbacks_.onReady(self, guilds);
         }
-        if (callbacks_.onPeerVoiceStateUpdate) {
-            for (const auto& st : initialStreams) {
-                callbacks_.onPeerVoiceStateUpdate(st.guildId, st.channelId, st.userId, st.userId, true);
-            }
+        for (const auto& kv : deferredVoiceStates) {
+            emitVoiceStates(kv.first, kv.second);
         }
     } else if (eventName == "MESSAGE_CREATE") {
         Message m;
@@ -312,44 +323,20 @@ void GatewayClient::handlePayload(const std::string& rawJson) {
             callbacks_.onMessageCreate(m);
         }
     } else if (eventName == "READY_SUPPLEMENTAL") {
-        std::unordered_map<std::string, std::string> memberNames;
         if (d.contains("merged_members") && d["merged_members"].is_array()) {
             for (const auto& guildMembers : d["merged_members"]) {
                 if (!guildMembers.is_array()) {
                     continue;
                 }
                 for (const auto& m : guildMembers) {
-                    if (!m.is_object()) {
-                        continue;
-                    }
-                    std::string uid = m.value("user_id", "");
-                    std::string uname;
-                    if (m.contains("nick") && m["nick"].is_string() && !m["nick"].get<std::string>().empty()) {
-                        uname = m["nick"].get<std::string>();
-                    }
-                    if (m.contains("user") && m["user"].is_object()) {
-                        const auto& u = m["user"];
-                        if (uid.empty()) {
-                            uid = u.value("id", "");
-                        }
-                        if (uname.empty()) {
-                            if (u.contains("global_name") && u["global_name"].is_string() &&
-                                !u["global_name"].get<std::string>().empty()) {
-                                uname = u["global_name"].get<std::string>();
-                            } else if (u.contains("username") && u["username"].is_string()) {
-                                uname = u["username"].get<std::string>();
-                            }
-                        }
-                    }
-                    if (!uid.empty() && !uname.empty()) {
-                        memberNames[uid] = uname;
-                    }
+                    cacheMemberObject(m);
                 }
             }
         }
 
-        int discovered = 0;
-        if (d.contains("guilds") && d["guilds"].is_array() && callbacks_.onPeerVoiceStateUpdate) {
+        int discoveredStreams = 0;
+        int discoveredPeers = 0;
+        if (d.contains("guilds") && d["guilds"].is_array()) {
             for (const auto& gItem : d["guilds"]) {
                 if (!gItem.is_object()) {
                     continue;
@@ -359,53 +346,51 @@ void GatewayClient::handlePayload(const std::string& rawJson) {
                     continue;
                 }
                 for (const auto& vs : gItem["voice_states"]) {
-                    if (!vs.value("self_stream", false)) {
-                        continue;
+                    if (vs.value("self_stream", false)) {
+                        ++discoveredStreams;
                     }
-                    const std::string uid = vs.value("user_id", "");
-                    const std::string cid = (vs.contains("channel_id") && vs["channel_id"].is_string())
-                        ? vs["channel_id"].get<std::string>() : "";
-                    if (!uid.empty() && !cid.empty()) {
-                        auto it = memberNames.find(uid);
-                        const std::string uname = (it != memberNames.end()) ? it->second : uid;
-                        callbacks_.onPeerVoiceStateUpdate(gid, cid, uid, uname, true);
-                        ++discovered;
-                    }
+                    ++discoveredPeers;
                 }
+                emitVoiceStates(gid, gItem["voice_states"]);
             }
         }
-        PSC_LOG_INFO("GW", "READY_SUPPLEMENTAL discovered " + std::to_string(discovered) + " active streams");
+        PSC_LOG_INFO("GW", "READY_SUPPLEMENTAL peers=" + std::to_string(discoveredPeers) +
+                     " streams=" + std::to_string(discoveredStreams));
     } else if (eventName == "GUILD_CREATE") {
         const std::string gid = d.value("id", "");
-        if (!gid.empty() && d.contains("voice_states") && d["voice_states"].is_array() && callbacks_.onPeerVoiceStateUpdate) {
-            for (const auto& vs : d["voice_states"]) {
-                if (vs.value("self_stream", false)) {
-                    const std::string uid = vs.value("user_id", "");
-                    const std::string cid = (vs.contains("channel_id") && vs["channel_id"].is_string())
-                        ? vs["channel_id"].get<std::string>() : "";
-                    if (!uid.empty() && !cid.empty()) {
-                        callbacks_.onPeerVoiceStateUpdate(gid, cid, uid, uid, true);
-                    }
-                }
+        if (d.contains("members") && d["members"].is_array()) {
+            for (const auto& m : d["members"]) {
+                cacheMemberObject(m);
             }
+        }
+        if (!gid.empty() && d.contains("voice_states") && d["voice_states"].is_array()) {
+            emitVoiceStates(gid, d["voice_states"]);
         }
     } else if (eventName == "VOICE_STATE_UPDATE") {
         const std::string uid = d.value("user_id", "");
         const std::string gid = d.contains("guild_id") && d["guild_id"].is_string() ? d["guild_id"].get<std::string>() : "";
         const std::string cid = d.contains("channel_id") && d["channel_id"].is_string() ? d["channel_id"].get<std::string>() : "";
+        const bool selfMute = d.value("self_mute", false) || d.value("mute", false);
+        const bool selfDeaf = d.value("self_deaf", false) || d.value("deaf", false);
         const bool selfStream = d.value("self_stream", false);
-        std::string uname = uid;
-        if (d.contains("member") && d["member"].is_object() &&
-            d["member"].contains("user") && d["member"]["user"].is_object()) {
-            const auto& u = d["member"]["user"];
-            if (u.contains("global_name") && u["global_name"].is_string() && !u["global_name"].get<std::string>().empty()) {
-                uname = u["global_name"].get<std::string>();
-            } else if (u.contains("username") && u["username"].is_string() && !u["username"].get<std::string>().empty()) {
-                uname = u["username"].get<std::string>();
-            }
+
+        if (d.contains("member") && d["member"].is_object()) {
+            cacheMemberObject(d["member"]);
         }
+
         if (callbacks_.onPeerVoiceStateUpdate && !uid.empty()) {
-            callbacks_.onPeerVoiceStateUpdate(gid, cid, uid, uname, selfStream);
+            PeerVoiceState pvs;
+            pvs.guildId = gid;
+            pvs.channelId = cid;
+            pvs.userId = uid;
+            auto profIt = userProfiles_.find(uid);
+            pvs.username = (profIt != userProfiles_.end() && !profIt->second.displayName.empty())
+                ? profIt->second.displayName : uid;
+            pvs.avatar = (profIt != userProfiles_.end()) ? profIt->second.avatar : "";
+            pvs.selfMute = selfMute;
+            pvs.selfDeaf = selfDeaf;
+            pvs.selfStream = selfStream;
+            callbacks_.onPeerVoiceStateUpdate(pvs);
         }
         if (uid == selfUserId_) {
             const std::string sid = d.value("session_id", "");
@@ -444,6 +429,89 @@ void GatewayClient::handlePayload(const std::string& rawJson) {
         if (callbacks_.onStreamDelete && !skey.empty()) {
             callbacks_.onStreamDelete(skey);
         }
+    }
+}
+
+void GatewayClient::cacheUserProfile(const std::string& uid,
+                                     const std::string& displayName,
+                                     const std::string& avatar) {
+    if (uid.empty()) {
+        return;
+    }
+    auto it = userProfiles_.find(uid);
+    if (it == userProfiles_.end()) {
+        if (userProfiles_.size() >= 512) {
+            userProfiles_.erase(userProfiles_.begin());
+        }
+        userProfiles_[uid] = CachedUserProfile{displayName, avatar};
+    } else {
+        if (!displayName.empty()) {
+            it->second.displayName = displayName;
+        }
+        if (!avatar.empty()) {
+            it->second.avatar = avatar;
+        }
+    }
+}
+
+void GatewayClient::cacheMemberObject(const nlohmann::json& m) {
+    if (!m.is_object()) {
+        return;
+    }
+    std::string uid = m.value("user_id", "");
+    std::string uname;
+    std::string av;
+    if (m.contains("nick") && m["nick"].is_string() && !m["nick"].get<std::string>().empty()) {
+        uname = m["nick"].get<std::string>();
+    }
+    if (m.contains("user") && m["user"].is_object()) {
+        const auto& u = m["user"];
+        if (uid.empty()) {
+            uid = u.value("id", "");
+        }
+        if (uname.empty()) {
+            if (u.contains("global_name") && u["global_name"].is_string() &&
+                !u["global_name"].get<std::string>().empty()) {
+                uname = u["global_name"].get<std::string>();
+            } else if (u.contains("username") && u["username"].is_string()) {
+                uname = u["username"].get<std::string>();
+            }
+        }
+        if (u.contains("avatar") && u["avatar"].is_string()) {
+            av = u["avatar"].get<std::string>();
+        }
+    }
+    cacheUserProfile(uid, uname, av);
+}
+
+void GatewayClient::emitVoiceStates(const std::string& guildId, const nlohmann::json& voiceStates) {
+    if (!callbacks_.onPeerVoiceStateUpdate || !voiceStates.is_array()) {
+        return;
+    }
+    for (const auto& vs : voiceStates) {
+        if (!vs.is_object()) {
+            continue;
+        }
+        const std::string uid = vs.value("user_id", "");
+        if (uid.empty()) {
+            continue;
+        }
+        if (vs.contains("member") && vs["member"].is_object()) {
+            cacheMemberObject(vs["member"]);
+        }
+        PeerVoiceState pvs;
+        pvs.guildId = guildId;
+        pvs.channelId = (vs.contains("channel_id") && vs["channel_id"].is_string())
+            ? vs["channel_id"].get<std::string>() : "";
+        pvs.userId = uid;
+        auto profIt = userProfiles_.find(uid);
+        pvs.username = (profIt != userProfiles_.end() && !profIt->second.displayName.empty())
+            ? profIt->second.displayName : uid;
+        pvs.avatar = (profIt != userProfiles_.end()) ? profIt->second.avatar : "";
+        pvs.selfMute = vs.value("self_mute", false) || vs.value("mute", false);
+        pvs.selfDeaf = vs.value("self_deaf", false) || vs.value("deaf", false);
+        pvs.selfStream = vs.value("self_stream", false);
+        callbacks_.onPeerVoiceStateUpdate(pvs);
     }
 }
 

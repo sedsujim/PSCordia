@@ -47,6 +47,7 @@ struct UserSelf {
     std::string username;
     std::string globalName;
     std::string discriminator;
+    std::string avatar;
 };
 
 struct Guild {
@@ -86,8 +87,14 @@ struct Message {
 struct VoiceSpeaker {
     std::string userId;
     std::string displayName;
+    std::string avatar;
     uint32_t ssrc = 0;
     bool speaking = false;
+    bool selfMute = false;
+    bool selfDeaf = false;
+    bool selfStream = false;
+    int localVolume = 100;
+    bool localMuted = false;
 };
 
 struct ActiveStream {

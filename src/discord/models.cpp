@@ -40,7 +40,8 @@ nlohmann::json toJson(const UserSelf& u) {
         {"id", u.id},
         {"username", u.username},
         {"global_name", u.globalName},
-        {"discriminator", u.discriminator}
+        {"discriminator", u.discriminator},
+        {"avatar", u.avatar}
     };
 }
 
@@ -50,6 +51,7 @@ UserSelf userSelfFromJson(const nlohmann::json& j) {
     u.username = j.value("username", "");
     u.globalName = j.value("global_name", "");
     u.discriminator = j.value("discriminator", "0");
+    u.avatar = j.value("avatar", "");
     return u;
 }
 
@@ -110,8 +112,14 @@ nlohmann::json toJson(const VoiceSpeaker& s) {
     return {
         {"user_id", s.userId},
         {"display_name", s.displayName},
+        {"avatar", s.avatar},
         {"ssrc", s.ssrc},
-        {"speaking", s.speaking}
+        {"speaking", s.speaking},
+        {"self_mute", s.selfMute},
+        {"self_deaf", s.selfDeaf},
+        {"self_stream", s.selfStream},
+        {"local_volume", s.localVolume},
+        {"local_muted", s.localMuted}
     };
 }
 
@@ -119,8 +127,14 @@ VoiceSpeaker voiceSpeakerFromJson(const nlohmann::json& j) {
     VoiceSpeaker s;
     s.userId = j.value("user_id", "");
     s.displayName = j.value("display_name", "");
+    s.avatar = j.value("avatar", "");
     s.ssrc = j.value("ssrc", static_cast<uint32_t>(0));
     s.speaking = j.value("speaking", false);
+    s.selfMute = j.value("self_mute", false);
+    s.selfDeaf = j.value("self_deaf", false);
+    s.selfStream = j.value("self_stream", false);
+    s.localVolume = j.value("local_volume", 100);
+    s.localMuted = j.value("local_muted", false);
     return s;
 }
 

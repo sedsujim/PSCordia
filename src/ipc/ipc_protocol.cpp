@@ -51,6 +51,14 @@ nlohmann::json makeCmdStopStream() {
     return {{"cmd", "stop_stream"}};
 }
 
+nlohmann::json makeCmdSetUserVolume(const std::string& userId, int volumePercent) {
+    return {{"cmd", "set_user_volume"}, {"user_id", userId}, {"volume", volumePercent}};
+}
+
+nlohmann::json makeCmdSetUserLocalMute(const std::string& userId, bool muted) {
+    return {{"cmd", "set_user_local_mute"}, {"user_id", userId}, {"muted", muted}};
+}
+
 nlohmann::json makeEventStateSnapshot(const DaemonStateSnapshot& s) {
     nlohmann::json j = {
         {"event", "state_snapshot"},
@@ -62,6 +70,7 @@ nlohmann::json makeEventStateSnapshot(const DaemonStateSnapshot& s) {
         {"dave_active", s.daveActive},
         {"mic_muted", s.micMuted},
         {"mic_rms", s.micRms},
+        {"rx_rms", s.rxRms},
         {"self_user", toJson(s.selfUser)},
         {"active_guild_id", s.activeGuildId},
         {"active_channel_id", s.activeChannelId},
@@ -143,12 +152,12 @@ nlohmann::json makeEventVoiceStatus(VoiceStatus status,
     };
 }
 
-nlohmann::json makeEventVoiceSpeakers(const std::vector<VoiceSpeaker>& speakers, float micRms) {
+nlohmann::json makeEventVoiceSpeakers(const std::vector<VoiceSpeaker>& speakers, float micRms, float rxRms) {
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& s : speakers) {
         arr.push_back(toJson(s));
     }
-    return {{"event", "voice_speaking"}, {"speakers", arr}, {"mic_rms", micRms}};
+    return {{"event", "voice_speaking"}, {"speakers", arr}, {"mic_rms", micRms}, {"rx_rms", rxRms}};
 }
 
 nlohmann::json makeEventLogs(const std::vector<std::string>& lines) {
@@ -188,6 +197,7 @@ DaemonStateSnapshot parseStateSnapshot(const nlohmann::json& j) {
     s.daveActive = j.value("dave_active", false);
     s.micMuted = j.value("mic_muted", false);
     s.micRms = j.value("mic_rms", 0.0f);
+    s.rxRms = j.value("rx_rms", 0.0f);
 
     if (j.contains("self_user") && j["self_user"].is_object()) {
         s.selfUser = userSelfFromJson(j["self_user"]);

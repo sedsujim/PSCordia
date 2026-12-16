@@ -42,6 +42,7 @@ set(PSCORDIA_UI_SOURCES
     src/platform/ps4_pad.cpp
     src/platform/ps4_ime.cpp
     src/ipc/ipc_client.cpp
+    src/ui/avatar_cache.cpp
     src/ui/video_decoder_client.cpp
     src/ui/app_ui.cpp
     src/ui/ui_main.cpp
