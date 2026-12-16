@@ -3,6 +3,7 @@
 #include "pscordia/core/logger.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sys/stat.h>
 
@@ -21,26 +22,25 @@ Ps4System::~Ps4System() {
     shutdown();
 }
 
-bool Ps4System::init() {
+bool Ps4System::initAfterSdl() {
     if (initialized_) {
         return true;
     }
 
 #ifdef __PS4__
-    int32_t rc = sceUserServiceInitialize(nullptr);
-    if (rc < 0) {
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "sceUserServiceInitialize: 0x%08X", static_cast<unsigned>(rc));
-        PSC_LOG_WARN("UI-SYS", buf);
+    // SDL_Init(SDL_INIT_VIDEO) ya cargó SYSTEM_SERVICE, USER_SERVICE, PAD y AUDIOOUT
+    // e inicializó sceUserServiceInitialize. Cargamos solo los módulos extra:
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NETCTL);
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_COMMON_DIALOG);
+
+    if (sceSysmoduleLoadModule(ORBIS_SYSMODULE_IME_DIALOG) < 0) {
+        PSC_LOG_WARN("UI-SYS", "sceSysmoduleLoadModule(ORBIS_SYSMODULE_IME_DIALOG) failed");
     }
 
     if (sceUserServiceGetInitialUser(&userId_) < 0) {
         userId_ = 0x10000000;
         PSC_LOG_WARN("UI-SYS", "Using fallback initial userId");
-    }
-
-    if (sceSysmoduleLoadModule(ORBIS_SYSMODULE_IME_DIALOG) < 0) {
-        PSC_LOG_WARN("UI-SYS", "sceSysmoduleLoadModule(ORBIS_SYSMODULE_IME_DIALOG) failed");
     }
 
     if (sceCommonDialogInitialize() < 0) {
@@ -59,7 +59,7 @@ bool Ps4System::init() {
 
     bootstrapDataAssets();
     initialized_ = true;
-    PSC_LOG_INFO("UI-SYS", "Ps4System initialized");
+    PSC_LOG_INFO("UI-SYS", "Ps4System initialized (after SDL2)");
     return true;
 }
 
@@ -83,12 +83,6 @@ void Ps4System::bootstrapDataAssets() {
     PSC_LOG_INFO("UI-SYS", "Bootstrapped CA bundle to /data/pscordia/cacert.pem");
 }
 
-void Ps4System::hideSplash() {
-#ifdef __PS4__
-    sceSystemServiceHideSplashScreen();
-#endif
-}
-
 void Ps4System::shutdown() {
     if (!initialized_) {
         return;
@@ -101,6 +95,17 @@ void Ps4System::shutdown() {
     }
 #endif
     initialized_ = false;
+}
+
+[[noreturn]] void Ps4System::exitApp() {
+    shutdown();
+#ifdef __PS4__
+    sceSystemServiceLoadExec("exit", nullptr);
+    while (true) {
+    }
+#else
+    std::exit(0);
+#endif
 }
 
 }  // namespace pscordia

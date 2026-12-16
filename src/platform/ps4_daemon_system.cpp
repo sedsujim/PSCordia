@@ -34,7 +34,9 @@ bool Ps4DaemonSystem::init() {
     sceSystemServiceRegisterDaemon();
     PSC_LOG_INFO("DMN-SYS", "sceSystemServiceRegisterDaemon invoked");
 
-    const int32_t usRc = sceUserServiceInitialize(nullptr);
+    OrbisUserServiceInitializeParams usParams {};
+    usParams.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
+    const int32_t usRc = sceUserServiceInitialize(&usParams);
     if (usRc < 0) {
         char buf[64];
         std::snprintf(buf, sizeof(buf), "sceUserServiceInitialize: 0x%08X", static_cast<unsigned>(usRc));

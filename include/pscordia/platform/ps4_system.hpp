@@ -12,10 +12,12 @@ public:
     Ps4System(const Ps4System&) = delete;
     Ps4System& operator=(const Ps4System&) = delete;
 
-    bool init();
+    // Debe llamarse DESPUES de AppUi::init() (SDL_Init(SDL_INIT_VIDEO) ya carga
+    // SYSTEM_SERVICE, USER_SERVICE, PAD y AUDIOOUT e inicializa UserService).
+    bool initAfterSdl();
     void shutdown();
-    void hideSplash();
     void bootstrapDataAssets();
+    [[noreturn]] void exitApp();
 
     int32_t userId() const { return userId_; }
     bool isNetworkReady() const { return netReady_; }

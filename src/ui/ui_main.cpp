@@ -13,8 +13,19 @@
 int main(int /*argc*/, char* /*argv*/[]) {
     using namespace pscordia;
 
+    ensureDataDirectory(kDefaultDataDir);
+    Logger::instance().setFilePath(kDefaultUiLogPath, true);
+    PSC_LOG_INFO("UI-MAIN", "PSCordia UI starting...");
+
     Ps4System sys;
-    sys.init();
+    AppUi ui;
+    if (!ui.init(kDefaultFontPath, kDefaultLogoBmpPath)) {
+        PSC_LOG_ERROR("UI-MAIN", "AppUi::init failed, exiting cleanly");
+        SDL_Delay(1500);
+        sys.exitApp();
+    }
+
+    sys.initAfterSdl();
 
     AppConfig localCfg;
     std::string loadedPath;
@@ -26,11 +37,6 @@ int main(int /*argc*/, char* /*argv*/[]) {
     pad.init(sys.userId());
 
     Ps4Ime ime;
-    AppUi ui;
-    if (!ui.init(kDefaultFontPath, kDefaultLogoBmpPath)) {
-        return 1;
-    }
-    sys.hideSplash();
 
     IpcClient ipcClient;
     ipcClient.setPort(localCfg.ipcPort);
@@ -227,6 +233,5 @@ int main(int /*argc*/, char* /*argv*/[]) {
     ipcClient.disconnect();
     ui.shutdown();
     pad.shutdown();
-    sys.shutdown();
-    return 0;
+    sys.exitApp();
 }

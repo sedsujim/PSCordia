@@ -18,9 +18,11 @@ bool Ps4Pad::init(int32_t userId) {
         return true;
     }
 #ifdef __PS4__
-    if (scePadInit() < 0) {
-        PSC_LOG_ERROR("PAD", "scePadInit failed");
-        return false;
+    const int32_t initRc = scePadInit();
+    if (initRc < 0) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "scePadInit returned 0x%08X (may already be initialized)", static_cast<unsigned>(initRc));
+        PSC_LOG_WARN("PAD", buf);
     }
     handle_ = scePadOpen(userId, ORBIS_PAD_PORT_TYPE_STANDARD, 0, nullptr);
     if (handle_ < 0) {

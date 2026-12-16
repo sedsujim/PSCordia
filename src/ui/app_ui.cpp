@@ -27,30 +27,33 @@ AppUi::~AppUi() {
 }
 
 bool AppUi::init(const std::string& fontPath, const std::string& logoBmpPath) {
+    PSC_LOG_INFO("UI", "Calling SDL_Init(SDL_INIT_VIDEO)...");
     if (SDL_Init(SDL_INIT_VIDEO) < 0) {
         PSC_LOG_ERROR("UI", std::string("SDL_Init failed: ") + SDL_GetError());
         return false;
     }
 
+    PSC_LOG_INFO("UI", "Calling TTF_Init()...");
     if (TTF_Init() < 0) {
         PSC_LOG_ERROR("UI", std::string("TTF_Init failed: ") + TTF_GetError());
         return false;
     }
 
-    window_ = SDL_CreateWindow(
-        "PSCordia",
-        SDL_WINDOWPOS_CENTERED,
-        SDL_WINDOWPOS_CENTERED,
-        kWidth,
-        kHeight,
-        SDL_WINDOW_SHOWN);
+    PSC_LOG_INFO("UI", "Creating 1920x1080 SDL_Window...");
+    window_ = SDL_CreateWindow("PSCordia", 0, 0, kWidth, kHeight, 0);
     if (!window_) {
         PSC_LOG_ERROR("UI", std::string("SDL_CreateWindow failed: ") + SDL_GetError());
         return false;
     }
 
-    renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    PSC_LOG_INFO("UI", "Creating SDL_Renderer...");
+    renderer_ = SDL_CreateRenderer(window_, 0, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!renderer_) {
+        PSC_LOG_WARN("UI", std::string("Primary SDL_CreateRenderer failed: ") + SDL_GetError());
+        renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED);
+    }
+    if (!renderer_) {
+        PSC_LOG_WARN("UI", std::string("Fallback accelerated renderer failed: ") + SDL_GetError());
         renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
     }
     if (!renderer_) {

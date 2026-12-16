@@ -4,6 +4,10 @@
 #include <ctime>
 #include <fstream>
 
+#ifdef __PS4__
+#include <orbis/libkernel.h>
+#endif
+
 namespace pscordia {
 
 namespace {
@@ -47,6 +51,9 @@ void Logger::log(LogLevel level, const std::string& tag, const std::string& mess
 
     std::lock_guard<std::mutex> lock(mutex_);
     std::printf("%s\n", formatted.c_str());
+#ifdef __PS4__
+    sceKernelDebugOutText(0, (formatted + "\n").c_str());
+#endif
 
     history_.push_back(formatted);
     while (history_.size() > kMaxHistoryLines) {
@@ -57,6 +64,7 @@ void Logger::log(LogLevel level, const std::string& tag, const std::string& mess
         std::ofstream out(filePath_, std::ios::app);
         if (out.is_open()) {
             out << formatted << '\n';
+            out.flush();
         }
     }
 }
