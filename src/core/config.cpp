@@ -116,6 +116,10 @@ bool loadConfigWithFallback(AppConfig& outConfig, std::string& outLoadedPath, st
         outLoadedPath = kDefaultConfigPath;
         return loadConfig(kDefaultConfigPath, outConfig, outError);
     }
+    if (fileIsRegular(kAltCaseConfigPath)) {
+        outLoadedPath = kAltCaseConfigPath;
+        return loadConfig(kAltCaseConfigPath, outConfig, outError);
+    }
     if (fileIsRegular(kFallbackConfigPath)) {
         outLoadedPath = kFallbackConfigPath;
         return loadConfig(kFallbackConfigPath, outConfig, outError);

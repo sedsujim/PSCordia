@@ -39,6 +39,7 @@ struct AppConfig {
 
 constexpr const char* kDefaultDataDir = "/data/pscordia";
 constexpr const char* kDefaultConfigPath = "/data/pscordia/config.json";
+constexpr const char* kAltCaseConfigPath = "/data/PSCordia/config.json";
 constexpr const char* kFallbackConfigPath = "/data/ps4discord/config.json";
 constexpr const char* kDefaultDataCaBundlePath = "/data/pscordia/cacert.pem";
 constexpr const char* kDefaultAppCaBundlePath = "/app0/assets/cacert.pem";

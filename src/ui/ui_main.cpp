@@ -1,5 +1,6 @@
 #include "pscordia/core/config.hpp"
 #include "pscordia/core/logger.hpp"
+#include "pscordia/daemon/daemon_runtime.hpp"
 #include "pscordia/ipc/ipc_client.hpp"
 #include "pscordia/ipc/ipc_protocol.hpp"
 #include "pscordia/platform/ps4_ime.hpp"
@@ -9,9 +10,12 @@
 
 #include <SDL.h>
 #include <algorithm>
+#include <csignal>
 
 int main(int /*argc*/, char* /*argv*/[]) {
     using namespace pscordia;
+
+    std::signal(SIGPIPE, SIG_IGN);
 
     ensureDataDirectory(kDefaultDataDir);
     Logger::instance().setFilePath(kDefaultUiLogPath, true);
@@ -41,6 +45,9 @@ int main(int /*argc*/, char* /*argv*/[]) {
     IpcClient ipcClient;
     ipcClient.setPort(localCfg.ipcPort);
 
+    DaemonRuntime embeddedDaemon;
+    const uint64_t uiStartMs = SDL_GetTicks64();
+
     UiViewState view;
     bool running = true;
     bool wasConnected = false;
@@ -55,6 +62,10 @@ int main(int /*argc*/, char* /*argv*/[]) {
 
         const uint64_t nowMs = SDL_GetTicks64();
         ipcClient.update(nowMs);
+        if (!ipcClient.isConnected() && !embeddedDaemon.isRunning() && (nowMs - uiStartMs) >= 1500) {
+            PSC_LOG_INFO("UI-MAIN", "No external pscordiad detected; starting embedded DaemonRuntime fallback");
+            embeddedDaemon.start(sys.userId(), true);
+        }
         view.daemonConnected = ipcClient.isConnected();
 
         if (view.daemonConnected && !wasConnected) {
@@ -229,8 +240,9 @@ int main(int /*argc*/, char* /*argv*/[]) {
         SDL_Delay(16);
     }
 
-    // Al cerrar la UI, solo desconectamos el socket local; pscordiad mantiene la llamada activa.
+    // Al cerrar la UI, solo desconectamos el socket local; si hay daemon externo, la llamada sigue activa.
     ipcClient.disconnect();
+    embeddedDaemon.stop();
     ui.shutdown();
     pad.shutdown();
     sys.exitApp();

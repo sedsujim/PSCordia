@@ -16,8 +16,8 @@ set(PSCORDIA_SHARED_SOURCES
     src/ipc/ipc_protocol.cpp
 )
 
-set(PSCORDIA_DAEMON_SOURCES
-    src/platform/ps4_daemon_system.cpp
+set(PSCORDIA_RUNTIME_SOURCES
+    src/daemon/daemon_runtime.cpp
     src/platform/ps4_audio.cpp
     src/discord/auth_profile.cpp
     src/discord/tls_websocket.cpp
@@ -26,6 +26,10 @@ set(PSCORDIA_DAEMON_SOURCES
     src/voice/dave_session.cpp
     src/voice/voice_engine.cpp
     src/ipc/ipc_server.cpp
+)
+
+set(PSCORDIA_DAEMON_SOURCES
+    src/platform/ps4_daemon_system.cpp
     src/daemon/daemon_main.cpp
 )
 
@@ -46,7 +50,7 @@ if(PS4)
     endif()
 
     # --------------------------------------------------------------------------
-    # Librería compartida entre Daemon y UI
+    # Librerías compartidas (Core + Runtime del daemon reutilizable en UI)
     # --------------------------------------------------------------------------
     add_library(pscordia_shared STATIC ${PSCORDIA_SHARED_SOURCES})
     target_include_directories(pscordia_shared PUBLIC
@@ -54,23 +58,17 @@ if(PS4)
         "${OPENORBIS_DIR}/usr/include"
     )
 
-    # --------------------------------------------------------------------------
-    # Target 1: pscordiad (Daemon persistente en segundo plano: ELF + FSELF)
-    # --------------------------------------------------------------------------
-    add_executable(pscordiad ${PSCORDIA_DAEMON_SOURCES})
-    set_target_properties(pscordiad PROPERTIES OUTPUT_NAME "pscordiad.elf")
-
-    target_include_directories(pscordiad PRIVATE
+    add_library(pscordia_runtime STATIC ${PSCORDIA_RUNTIME_SOURCES})
+    target_include_directories(pscordia_runtime PUBLIC
         "${CMAKE_SOURCE_DIR}/include"
         "${OPENORBIS_DIR}/usr/include"
         "${OPENORBIS_DIR}/usr/include/opus"
     )
-    target_link_directories(pscordiad PRIVATE
+    target_link_directories(pscordia_runtime PUBLIC
         "${OPENORBIS_DIR}/lib"
         "${OPENORBIS_DIR}/usr/lib"
     )
-
-    target_link_libraries(pscordiad PRIVATE
+    target_link_libraries(pscordia_runtime PUBLIC
         pscordia_shared
         curl
         mbedtls
@@ -84,17 +82,24 @@ if(PS4)
     if(PSCORDIA_ENABLE_DAVE)
         find_package(OpenSSL REQUIRED)
         find_package(MLSPP REQUIRED)
-        target_compile_definitions(pscordiad PRIVATE PSCORDIA_ENABLE_DAVE=1)
-        target_link_libraries(pscordiad PRIVATE
+        target_compile_definitions(pscordia_runtime PUBLIC PSCORDIA_ENABLE_DAVE=1)
+        target_link_libraries(pscordia_runtime PUBLIC
             dave
             MLSPP::mlspp
             OpenSSL::Crypto
         )
     else()
-        target_compile_definitions(pscordiad PRIVATE PSCORDIA_ENABLE_DAVE=0)
+        target_compile_definitions(pscordia_runtime PUBLIC PSCORDIA_ENABLE_DAVE=0)
     endif()
 
+    # --------------------------------------------------------------------------
+    # Target 1: pscordiad (Daemon independiente: ELF + FSELF)
+    # --------------------------------------------------------------------------
+    add_executable(pscordiad ${PSCORDIA_DAEMON_SOURCES})
+    set_target_properties(pscordiad PROPERTIES OUTPUT_NAME "pscordiad.elf")
+
     target_link_libraries(pscordiad PRIVATE
+        pscordia_runtime
         SceAudioOut
         SceAudioIn
         SceUserService
@@ -120,7 +125,7 @@ if(PS4)
     add_custom_target(pscordiad_self ALL DEPENDS "${CMAKE_BINARY_DIR}/pscordiad.self")
 
     # --------------------------------------------------------------------------
-    # Target 2: pscordia_ui (Aplicación gráfica SDL2 empaquetada a PSCordia.pkg)
+    # Target 2: pscordia_ui (App gráfica SDL2 con fallback DaemonRuntime embebido -> PSCordia.pkg)
     # --------------------------------------------------------------------------
     add_executable(pscordia_ui ${PSCORDIA_UI_SOURCES})
 
@@ -135,7 +140,7 @@ if(PS4)
     )
 
     target_link_libraries(pscordia_ui PRIVATE
-        pscordia_shared
+        pscordia_runtime
         SDL2_ttf
         freetype
         png
@@ -147,6 +152,7 @@ if(PS4)
         ScePigletv2VSH
         SceSysUtil
         SceAudioOut
+        SceAudioIn
         ScePad
         SceImeDialog
         SceCommonDialog
