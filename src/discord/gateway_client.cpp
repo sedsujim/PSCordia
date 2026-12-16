@@ -94,7 +94,7 @@ void GatewayClient::runLoop() {
             backoffSec = 2;
             lastSeq_ = -1;
             heartbeatIntervalMs_ = 41250;
-            auto lastHeartbeat = std::chrono::steady_clock::now();
+            auto lastHeartbeat = std::chrono::system_clock::now();
             bool identified = false;
 
             PSC_LOG_INFO("GW", "Connected to Discord Gateway v10");
@@ -116,14 +116,17 @@ void GatewayClient::runLoop() {
                 }
 
                 if (identified) {
-                    const auto now = std::chrono::steady_clock::now();
+                    const auto now = std::chrono::system_clock::now();
                     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastHeartbeat).count();
-                    if (elapsed >= heartbeatIntervalMs_) {
+                    if (elapsed < 0) {
+                        lastHeartbeat = now;
+                    } else if (elapsed >= heartbeatIntervalMs_) {
                         nlohmann::json hb = {
                             {"op", 1},
                             {"d", lastSeq_ >= 0 ? nlohmann::json(lastSeq_) : nlohmann::json(nullptr)}
                         };
                         ws_.sendText(hb.dump());
+                        PSC_LOG_INFO("GW", "Sent OP 1 Heartbeat (seq=" + std::to_string(lastSeq_) + ")");
                         lastHeartbeat = now;
                     }
                 }

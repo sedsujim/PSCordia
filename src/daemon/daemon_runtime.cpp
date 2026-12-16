@@ -209,7 +209,7 @@ void DaemonRuntime::runLoop() {
     });
 
     PSC_LOG_INFO("DAEMON", "DaemonRuntime entering main event loop");
-    auto lastTelemetry = std::chrono::steady_clock::now();
+    auto lastTelemetry = std::chrono::system_clock::now();
 
     while (running_.load(std::memory_order_relaxed)) {
         std::deque<DaemonTask> batch;
@@ -352,9 +352,11 @@ void DaemonRuntime::runLoop() {
             }
         }
 
-        const auto now = std::chrono::steady_clock::now();
-        if (ipcServer->clientCount() > 0 &&
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTelemetry).count() >= 150) {
+        const auto now = std::chrono::system_clock::now();
+        const auto telElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTelemetry).count();
+        if (telElapsedMs < 0) {
+            lastTelemetry = now;
+        } else if (ipcServer->clientCount() > 0 && telElapsedMs >= 150) {
             lastTelemetry = now;
             if (voice->status() == VoiceStatus::Connected) {
                 ipcServer->broadcast(ipc::makeEventVoiceSpeakers(voice->speakers(), audio->currentMicRms()));

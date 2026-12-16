@@ -56,6 +56,7 @@ bool DaveSession::init(uint16_t protocolVersion,
     const std::vector<std::string> prevUsers = recognizedUsers_;
     shutdownLocked();
     protocolVersion_.store(protocolVersion, std::memory_order_relaxed);
+    channelId_ = channelId;
     selfUserId_ = selfUserId;
     selfSsrc_ = selfSsrc;
     recognizedUsers_ = prevUsers;
@@ -107,7 +108,17 @@ void DaveSession::reset() {
     std::lock_guard<std::mutex> lock(mutex_);
 #if PSCORDIA_ENABLE_DAVE
     if (session_) {
-        daveSessionReset(static_cast<DAVESessionHandle>(session_));
+        auto sess = static_cast<DAVESessionHandle>(session_);
+        daveSessionReset(sess);
+        const uint16_t ver = protocolVersion_.load(std::memory_order_relaxed);
+        if (ver > 0 && channelId_ != 0 && !selfUserId_.empty()) {
+            daveSessionInit(sess, ver, channelId_, selfUserId_.c_str());
+            for (const auto& uid : recognizedUsers_) {
+                if (!uid.empty()) {
+                    daveSessionAddRecognizedUser(sess, uid.c_str());
+                }
+            }
+        }
     }
 #endif
 }

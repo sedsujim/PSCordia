@@ -58,6 +58,7 @@ private:
     mutable std::mutex mutex_;
     std::atomic<bool> active_{false};
     std::atomic<uint16_t> protocolVersion_{0};
+    uint64_t channelId_ = 0;
     uint32_t selfSsrc_ = 0;
     std::string selfUserId_;
     std::vector<std::string> recognizedUsers_;
