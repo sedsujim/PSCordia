@@ -1,87 +1,88 @@
-# PSCordia — Diseño Técnico y Arquitectura Dual (Daemon + UI .pkg)
+# PSCordia — Technical Architecture & Dual-Process Design (`PSCD00002` Daemon + `PSCD00001` UI)
 
-## 1. Arquitectura de Dos Procesos en Orbis OS
+## 1. Dual-Process Orbis OS Architecture
 
-En PlayStation 4 (Orbis OS), al abrir un juego o cambiar de aplicación en primer plano, el sistema suspende o cierra el proceso de aplicación anterior (`eboot.bin`) junto con su contexto gráfico y de audio. Para mantener una llamada de voz de Discord activa mientras se juega a otro título, **PSCordia** divide la arquitectura en dos ejecutables nativos C/C++17:
+On PlayStation 4 (Orbis OS), switching to a retail game suspends or terminates the previous foreground application process (`eboot.bin`) along with its audio and graphics contexts. To keep Discord voice, Rich Presence, and socket state alive while gaming, **PSCordia** splits responsibilities into two native C/C++17 executables:
 
 ```mermaid
 flowchart LR
-    subgraph Daemon["pscordiad (Daemon Persistente GoldHEN / System)"]
+    subgraph Daemon["PSCD00002 / pscordiad (System Daemon — gdd, 12 MB FMEM Cap)"]
         CFG["AppConfig (/data/pscordia/config.json)"]
         REST["RestClient (libcurl + mbedtls)"]
-        GW["GatewayClient (WSS v10)"]
-        VOICE["VoiceEngine (Voice GW v8 + UDP RTP + AEAD)"]
+        GW["GatewayClient (WSS v10 + OP 3 Presence)"]
+        VOICE["VoiceEngine (Voice GW v8 + UDP RTP + AEAD + Per-User Vol/Mute)"]
+        STREAM["StreamEngine (Watch Stream H.264/VP8 + DAVE)"]
         DAVE["DaveSession (libdave + mlspp E2EE)"]
         OPUS["libopus (48kHz / 20ms)"]
-        AUD["Ps4Audio (libSceAudioIn + libSceAudioOut VOICE/BGM)"]
+        AUD["Ps4Audio (Dynamic libSceAudioIn + libSceAudioOut VOICE/BGM)"]
+        PRES["Ps4GameTracker (sceSystemServiceGetAppIdOfBigApp + sceKernelGetAppInfo\n+ SerialStation / Sony TMDB + 25k Streaming Index)"]
         IPC_S["IpcServer (127.0.0.1:41907 NDJSON)"]
+        VID_S["VideoFrameServer (127.0.0.1:41908 YUV420)"]
     end
 
-    subgraph UI["PSCordia.pkg (App Gráfica SDL2 — Primer Plano)"]
-        SYS["Ps4System + Bootstrap CA Bundle"]
+    subgraph UI["PSCD00001 / PSCordia.pkg (Foreground SDL2 1080p App)"]
+        SYS["Ps4System + CA Bundle Bootstrap"]
         PAD["Ps4Pad (DualShock 4)"]
         IME["Ps4Ime (libSceImeDialog UTF-16LE)"]
-        APP["AppUi (SDL2 + SDL2_ttf 1080p)"]
+        AVC["AvatarCache (libcurl + libpng Circular Masks)"]
+        DEC["VideoDecoderClient (FFmpeg libavcodec)"]
+        APP["AppUi (Classic + 1080p 3x2 Stage Grid + Spotlight)"]
         IPC_C["IpcClient (127.0.0.1:41907)"]
     end
 
     APP <--> IPC_C
-    IPC_C <-- "TCP Localhost NDJSON\n(Cierre/suspensión de UI NO corta la llamada)" --> IPC_S
+    IPC_C <-- "Loopback TCP NDJSON\n(UI exit/suspend does NOT drop call)" --> IPC_S
+    VID_S -- "Decoded/RTP frames" --> DEC --> APP
     IPC_S --> GW
     IPC_S --> REST
     IPC_S --> VOICE
+    IPC_S --> STREAM
+    PRES -- "ActiveGameInfo (every 5s)" --> GW
     GW -- "VOICE_STATE / VOICE_SERVER" --> VOICE
     AUD -- "SpscRingBuffer PCM" --> OPUS
     OPUS --> DAVE --> VOICE
     VOICE --> DAVE --> OPUS -- "SpscRingBuffer PCM" --> AUD
 ```
 
-### 1.1 `pscordiad` — Daemon en Segundo Plano (`pscordiad.elf` / `pscordiad.self`)
-- Se carga mediante **GoldHEN Payload Loader** (`/data/payloads/pscordiad.elf` / AutoRun / BinLoader puerto `9090`) o como daemon de sistema (`sceSystemServiceRegisterDaemon`).
-- **Sin dependencias gráficas:** no inicializa `SDL2`, `libSceVideoOut` ni `libSceImeDialog`, evitando suspensión al lanzar un juego comercial o homebrew.
-- **Audio mezclable en segundo plano:** abre `libSceAudioOut` intentando en orden de prioridad el puerto `VOICE` (`2`) → `BGM` (`1`) → `MAIN` (`0`) a 48 kHz estéreo, y captura micrófono por `libSceAudioIn` a 48 kHz mediante buffers circulares lock-free (`SpscRingBuffer`).
-- **Mantiene la sesión completa de Discord:** Gateway v10, REST API, Voice Gateway v8, DAVE E2EE (`discord/libdave`), `libopus`, `libsodium` (`aead_xchacha20_poly1305_rtpsize`) y el servidor IPC TCP local.
+---
 
-### 1.2 `PSCordia.pkg` — Interfaz de Control Gráfica (`PSCD00001`)
-- App ligera en SDL2 + `SDL2_ttf` (1920×1080) con control DualShock 4 (`libScePad`), teclado virtual nativo (`libSceImeDialog`) y el logo de **PSCordia**.
-- Al arrancar, copia `/app0/assets/cacert.pem` a `/data/pscordia/cacert.pem` si aún no existe, para que `pscordiad` disponga de certificados raíz CA actualizados fuera del sandbox `/app0`.
-- Se conecta a `pscordiad` en `127.0.0.1:41907`. Al salir de `PSCordia.pkg` para abrir un juego, solo se cierra el socket IPC local; la llamada continúa activa en `pscordiad`.
+## 2. System Daemon Constraints & Solutions (`PSCD00002`)
+
+Running as a native PS4 `gdd` background daemon (`TITLE_ID = NPXS21007`, signed with `--ptype fake --paid 0x3800000000000011` and daemon authinfo in [CMakeLists.txt](CMakeLists.txt) + [make_daemon_sfo.py](scripts/make_daemon_sfo.py)) imposes tight OS constraints:
+
+- **12 MB FMEM Heap Cap (`--wrap` Allocators):** PacBrew's CRT `malloc_init()` tries to reserve/map `0xA0000000` (2.5 GB) of flexible memory, which fails inside a `gdd` daemon (~31 MB budget). [daemon_main.cpp](src/daemon/daemon_main.cpp) wraps `sceKernelReserveVirtualRange`, `sceKernelMapNamedSystemFlexibleMemory`, and `sceLibcMspaceCreate` to cap the daemon heap at **12 MB** (`0xC00000`, with `8/6/4 MB` fallbacks).
+- **Dynamic Audio Module Loading:** `libSceAudioOut.sprx` and `libSceAudioIn.sprx` are loaded dynamically via `sceKernelLoadStartModule` + `sceKernelDlsym` inside [ps4_audio.cpp](src/platform/ps4_audio.cpp) rather than static `DT_NEEDED`, preventing daemon loader failures.
+- **No Graphics/Image Decoding in Daemon:** Avatar fetching and circular `libpng` compositing (`AvatarCache`) and FFmpeg H.264 decoding (`VideoDecoderClient`) live strictly inside the UI target `pscordia_ui`.
 
 ---
 
-## 2. Protocolo IPC Local (`127.0.0.1:41907`, NDJSON)
+## 3. Universal PS4 Game Rich Presence (`Ps4GameTracker`)
 
-Mensajes JSON delimitados por salto de línea (`\n`) sobre TCP loopback:
+Implemented in [ps4_game_tracker.cpp](src/platform/ps4_game_tracker.cpp) without expanding daemon RAM usage:
 
-### Comandos UI → Daemon (`cmd`)
-- `{"cmd":"get_state"}` — Solicita snapshot completo (estado Gateway, usuario, servidores, canales cargados, mensajes del canal activo, estado de voz, mute y hablantes).
-- `{"cmd":"select_guild","guild_id":"..."}` — Carga canales del servidor y emite `channels`.
-- `{"cmd":"select_channel","guild_id":"...","channel_id":"..."}` — Carga historial de mensajes recientes y suscribe la vista al canal.
-- `{"cmd":"send_message","channel_id":"...","content":"..."}` — Envía mensaje vía REST.
-- `{"cmd":"join_voice","guild_id":"...","channel_id":"..."}` — Envía `OP 4` al Gateway y arranca `VoiceEngine`.
-- `{"cmd":"leave_voice"}` — Envía `OP 4` (`channel_id: null`) y detiene `VoiceEngine`.
-- `{"cmd":"set_mute","muted":true|false}` — Silencia/reactiva captura en `Ps4Audio` y actualiza `OP 4`/`OP 5`.
-- `{"cmd":"reload_config"}` — Recarga `/data/pscordia/config.json`.
-- `{"cmd":"get_logs"}` — Devuelve las últimas líneas del `Logger` del daemon.
-
-### Eventos Daemon → UI (`event`)
-- `state_snapshot`, `gateway_status`, `guilds`, `channels`, `messages`, `message_create`, `voice_status`, `voice_speaking`, `logs`, `error`, `pong`.
+1. **Foreground App Detection:** Queries `sceSystemServiceGetAppIdOfBigApp()` and scans PIDs via `sceKernelGetAppInfo(pid, info)` (resolved dynamically from `libkernel`) to extract the running `TITLE_ID` (ignoring system/homebrew prefixes such as `PSCD*`, `NPXS*`, `JOBE*`, `BREW*`, `NULL*`, `CHTM*`, and `CUSA00960`).
+2. **Title Resolution Waterfall:**
+   1. Manual overrides in `/data/pscordia/games.json`
+   2. Local cache `/data/pscordia/title_cache.json`
+   3. Local `param.sfo` / `pronunciation.xml` (where sandbox permissions allow)
+   4. Built-in `TITLE_ID` fallback table
+   5. **SerialStation API** (`https://api.serialstation.com/v1/title-ids/<TID>`) -> **Sony TMDB** (HMAC-SHA1 signed JSON URL), cached to `title_cache.json`
+3. **Streaming Discord Index Matcher:** Reads `/data/pscordia/detectable_index.txt` (generated from Discord's `/applications/detectable` catalog by [build_detectable_index.ps1](scripts/build_detectable_index.ps1)) line by line in **< 1 KB RAM** to resolve exact/word-boundary/prefix matches to official Discord `application_id`s, and emits `OP 3 PRESENCE_UPDATE` via `GatewayClient::sendPresenceUpdate()`.
+4. **Playtime Tracking:** Accumulates active gameplay seconds per `TITLE_ID` to `/data/pscordia/playtime.json`.
 
 ---
 
-## 3. Autenticación Desacoplada y VoIP DAVE (2026)
+## 4. Local IPC Protocol (`127.0.0.1:41907`, NDJSON)
 
-- **Configuración:** `/data/pscordia/config.json` (con lectura de respaldo desde `/data/ps4discord/config.json`).
-- **`AuthProfile`:** Soporta `"account_type": "user"` (cabeceras de cliente desktop, `X-Super-Properties` Base64, `IDENTIFY` con `capabilities`) y `"account_type": "bot"` (`Authorization: Bot <token>`, `intents`).
-- **DAVE E2EE + `aead_xchacha20_poly1305_rtpsize`:**
-  - Voice Gateway v8 (`OP 0 Identify` con `"max_dave_protocol_version": 1`) evita el cierre `4017`.
-  - Opcodes binarios/JSON `21–31` conectados a `discord/libdave` (`dave.h`) + `cisco/mlspp` + `OpenSSL 3` (`with-dave` en Docker).
-  - Transporte UDP con descubrimiento IP (74 bytes), header RTP como AAD y cifrado AEAD `crypto_aead_xchacha20poly1305_ietf_encrypt` (`libsodium`).
+### UI -> Daemon Commands (`cmd`)
+- `get_state` — Full snapshot (`DaemonStateSnapshot`: gateway status, self user, guilds, channels, messages, speakers, mic/rx RMS, active streams, recent logs).
+- `select_guild`, `select_channel`, `send_message`
+- `join_voice`, `leave_voice`, `set_mute`
+- `set_user_volume` (`user_id`, `volume` 0–200%), `set_user_local_mute` (`user_id`, `muted`)
+- `watch_stream`, `start_go_live`, `stop_stream`
+- `reload_config`, `get_logs`, `shutdown_daemon`
 
----
+### Daemon -> UI Events (`event`)
+- `state_snapshot`, `gateway_status`, `guilds`, `channels`, `messages`, `message_create`, `voice_status`, `voice_speaking`, `stream_status`, `active_streams`, `logs`, `error`, `pong`.
 
-## 4. Mitigaciones de OpenOrbis Toolchain
-
-1. **`libSceAudioIn`:** `<orbis/AudioIn.h>` tiene prototipos vacíos en upstream; `orbis_audio_in_abi.h` declara las firmas reales ABI.
-2. **`libSceImeDialog`:** `OrbisImeDialogSetting` usa punteros `wchar_t*` de 32 bits en FreeBSD, pero Orbis espera UTF-16LE (`uint16_t`). `Ps4Ime` realiza transcodificación UTF-8 ↔ UTF-16LE explícita.
-3. **`ps4.cmake` (`add_pkg` / `add_self`):** `add_self` genera siempre `eboot.bin` para el `.pkg` (`pscordia_ui`), mientras `pscordiad` usa `create-fself` directamente generando `pscordiad.elf` y `pscordiad.self` sin colisionar con `eboot.bin`.
+*(Video frames for Watch Stream are streamed over `127.0.0.1:41908` via `VideoFrameServer` -> `VideoDecoderClient`.)*
