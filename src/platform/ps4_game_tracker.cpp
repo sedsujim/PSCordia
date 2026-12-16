@@ -11,6 +11,7 @@
 #include <vector>
 
 #ifdef __PS4__
+#include <dirent.h>
 #include <orbis/libkernel.h>
 #endif
 
@@ -248,6 +249,108 @@ std::string parseSfoTitle(const std::string& path) {
     return "";
 }
 
+std::string parsePronunciationXmlTitle(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f.is_open()) {
+        return "";
+    }
+    std::string xml;
+    xml.resize(8192);
+    f.read(&xml[0], static_cast<std::streamsize>(xml.size()));
+    xml.resize(static_cast<size_t>(f.gcount()));
+
+    size_t pos = 0;
+    while ((pos = xml.find("<text", pos)) != std::string::npos) {
+        const size_t gt = xml.find('>', pos + 5);
+        if (gt == std::string::npos) break;
+        const size_t endTag = xml.find("</text>", gt + 1);
+        if (endTag == std::string::npos) break;
+        const std::string candidate = trimAndCollapseSpaces(xml.substr(gt + 1, endTag - (gt + 1)));
+        if (!candidate.empty()) {
+            return candidate;
+        }
+        pos = endTag + 7;
+    }
+    return "";
+}
+
+bool isValidTitleIdFormat(const std::string& tid) {
+    if (tid.size() != 9) {
+        return false;
+    }
+    for (size_t i = 0; i < 4; ++i) {
+        const unsigned char c = static_cast<unsigned char>(tid[i]);
+        if (c < 'A' || c > 'Z') {
+            return false;
+        }
+    }
+    for (size_t i = 4; i < 9; ++i) {
+        const unsigned char c = static_cast<unsigned char>(tid[i]);
+        if (c < '0' || c > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isIgnoredTitleIdStatic(const std::string& titleId) {
+    if (titleId.empty()) {
+        return true;
+    }
+    if (titleId == "CUSA00960") {  // PlayStation Vue / VueAfterFree exploit host
+        return true;
+    }
+    static const char* kIgnoredPrefixes[] = {
+        "PSCD", "NPXS", "JOBE", "BREW", "NULL", "CHTM"
+    };
+    for (const char* pfx : kIgnoredPrefixes) {
+        if (titleId.rfind(pfx, 0) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+#ifdef __PS4__
+std::string scanRunningTitleIdFromSandbox() {
+    auto pickFromDir = [](const char* dirPath, const char* suffix, size_t suffixLen) -> std::string {
+        DIR* dir = opendir(dirPath);
+        if (!dir) {
+            return "";
+        }
+        std::string best;
+        const size_t expectedLen = 9 + suffixLen;
+        while (struct dirent* ent = readdir(dir)) {
+            const std::string name(ent->d_name);
+            if (name.size() != expectedLen) {
+                continue;
+            }
+            if (name.compare(9, suffixLen, suffix) != 0) {
+                continue;
+            }
+            const std::string tid = name.substr(0, 9);
+            if (!isValidTitleIdFormat(tid) || isIgnoredTitleIdStatic(tid)) {
+                continue;
+            }
+            if (best.empty() || tid.rfind("CUSA", 0) == 0 || tid.rfind("PPSA", 0) == 0) {
+                best = tid;
+                if (tid.rfind("CUSA", 0) == 0 || tid.rfind("PPSA", 0) == 0) {
+                    break;
+                }
+            }
+        }
+        closedir(dir);
+        return best;
+    };
+
+    std::string tid = pickFromDir("/mnt/sandbox/pfsmnt", "-app0", 5);
+    if (!tid.empty()) {
+        return tid;
+    }
+    return pickFromDir("/mnt/sandbox", "_000", 4);
+}
+#endif
+
 #ifdef __PS4__
 struct DynamicPresenceApi {
     using GetBigAppFn = int32_t (*)(void);
@@ -331,7 +434,7 @@ void Ps4GameTracker::ensureDynamicApis() {
     if (!apisResolved_) {
         auto& api = presenceApi();
         api.resolve();
-        apisResolved_ = (api.getBigApp != nullptr && api.lncGetTitleId != nullptr);
+        apisResolved_ = true;
     }
 #else
     apisResolved_ = true;
@@ -342,47 +445,31 @@ std::string Ps4GameTracker::detectForegroundTitleId() {
 #ifdef __PS4__
     ensureDynamicApis();
     auto& api = presenceApi();
-    if (!api.getBigApp || !api.lncGetTitleId) {
-        return "";
+    if (api.getBigApp && api.lncGetTitleId) {
+        const int32_t appId = api.getBigApp();
+        if (appId > 0) {
+            char tidBuf[16] {};
+            if (api.lncGetTitleId(appId, tidBuf) >= 0) {
+                tidBuf[sizeof(tidBuf) - 1] = '\0';
+                std::string tid(tidBuf);
+                while (!tid.empty() && !std::isalnum(static_cast<unsigned char>(tid.back()))) {
+                    tid.pop_back();
+                }
+                if (isValidTitleIdFormat(tid) && !isIgnoredTitleId(tid)) {
+                    return tid;
+                }
+            }
+        }
     }
 
-    const int32_t appId = api.getBigApp();
-    if (appId <= 0) {
-        return "";
-    }
-
-    char tidBuf[16] {};
-    if (api.lncGetTitleId(appId, tidBuf) < 0) {
-        return "";
-    }
-    tidBuf[sizeof(tidBuf) - 1] = '\0';
-
-    std::string tid(tidBuf);
-    while (!tid.empty() && !std::isalnum(static_cast<unsigned char>(tid.back()))) {
-        tid.pop_back();
-    }
-    return tid;
+    return scanRunningTitleIdFromSandbox();
 #else
     return "";
 #endif
 }
 
 bool Ps4GameTracker::isIgnoredTitleId(const std::string& titleId) const {
-    if (titleId.empty()) {
-        return true;
-    }
-    if (titleId == "CUSA00960") {  // PlayStation Vue / VueAfterFree exploit host
-        return true;
-    }
-    static const char* kIgnoredPrefixes[] = {
-        "PSCD", "NPXS", "JOBE", "BREW", "NULL", "CHTM"
-    };
-    for (const char* pfx : kIgnoredPrefixes) {
-        if (titleId.rfind(pfx, 0) == 0) {
-            return true;
-        }
-    }
-    return false;
+    return isIgnoredTitleIdStatic(titleId);
 }
 
 void Ps4GameTracker::resolveGameInfo(const std::string& titleId,
@@ -409,10 +496,20 @@ void Ps4GameTracker::resolveGameInfo(const std::string& titleId,
     };
 
     std::string rawTitle;
+    const char* titleSource = "none";
     for (const auto& p : sfoPaths) {
         rawTitle = parseSfoTitle(p);
         if (!rawTitle.empty()) {
+            titleSource = "sfo";
             break;
+        }
+    }
+
+    // 2b. Fallback a /user/appmeta/<TITLE_ID>/pronunciation.xml
+    if (rawTitle.empty()) {
+        rawTitle = parsePronunciationXmlTitle("/user/appmeta/" + titleId + "/pronunciation.xml");
+        if (!rawTitle.empty()) {
+            titleSource = "xml";
         }
     }
 
@@ -421,10 +518,13 @@ void Ps4GameTracker::resolveGameInfo(const std::string& titleId,
         for (const auto& fb : kTitleIdFallbacks) {
             if (titleId == fb.titleId) {
                 rawTitle = fb.name;
+                titleSource = "fallback";
                 break;
             }
         }
     }
+    PSC_LOG_INFO("PRESENCE", "Resolved titleId=" + titleId + " via " + titleSource +
+                                 " raw='" + (rawTitle.empty() ? std::string("<empty>") : rawTitle) + "'");
 
     const std::string cleaned = cleanDisplayTitle(rawTitle);
     const std::string norm = normalizeForMatch(cleaned);
