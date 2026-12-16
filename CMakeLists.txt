@@ -90,6 +90,18 @@ if(PS4)
         set(OPENSSL_CRYPTO_LIBRARY "${OPENORBIS_DIR}/usr/lib/libcrypto.a")
         find_package(OpenSSL REQUIRED)
         find_package(MLSPP REQUIRED)
+        if(TARGET Threads::Threads)
+            set_target_properties(Threads::Threads PROPERTIES
+                INTERFACE_LINK_OPTIONS ""
+                INTERFACE_LINK_LIBRARIES ""
+            )
+        endif()
+        if(TARGET OpenSSL::Crypto)
+            set_target_properties(OpenSSL::Crypto PROPERTIES
+                INTERFACE_LINK_OPTIONS ""
+                INTERFACE_LINK_LIBRARIES ""
+            )
+        endif()
         target_compile_definitions(pscordia_runtime PUBLIC PSCORDIA_ENABLE_DAVE=1 DAVE_STATIC)
         target_link_libraries(pscordia_runtime PUBLIC
             dave
