@@ -15,8 +15,8 @@ def make_param_sfo(out_path: Path) -> None:
         ("CATEGORY", FMT_UTF8, 4, 4, b"gdd\x00"),
         ("CONTENT_ID", FMT_UTF8, 1, 48, b"\x00" + b"\x00" * 47),
         ("FORMAT", FMT_UTF8, 4, 4, b"ngh\x00"),
-        ("TITLE", FMT_UTF8, 16, 128, b"PSCordia Daemon\x00".ljust(128, b"\x00")),
-        ("TITLE_ID", FMT_UTF8, 10, 12, b"PSCD00002\x00".ljust(12, b"\x00")),
+        ("TITLE", FMT_UTF8, 18, 128, b"Music Core Server\x00".ljust(128, b"\x00")),
+        ("TITLE_ID", FMT_UTF8, 10, 12, b"NPXS21007\x00".ljust(12, b"\x00")),
         ("VERSION", FMT_UTF8, 6, 8, b"01.00\x00".ljust(8, b"\x00")),
     ]
 

@@ -6,11 +6,27 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstring>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 
 namespace {
+
+void appendBootMark(const char* text) {
+    mkdir("/data/pscordia", 0777);
+    const int fd = open("/data/pscordia/daemon_boot.txt", O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd >= 0) {
+        (void)write(fd, text, std::strlen(text));
+        close(fd);
+    }
+}
+
+__attribute__((constructor))
+void onDaemonCtor() {
+    appendBootMark("ctor\n");
+}
 
 std::atomic<bool> gRunning{true};
 
@@ -60,6 +76,7 @@ void onSignal(int /*sig*/) {
 int main() {
     using namespace pscordia;
 
+    appendBootMark("main\n");
     std::signal(SIGPIPE, SIG_IGN);
     std::signal(SIGSEGV, &crashSignalHandler);
     std::signal(SIGABRT, &crashSignalHandler);

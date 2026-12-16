@@ -13,6 +13,7 @@
 #include <orbis/NetCtl.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/UserService.h>
+#include <orbis/libkernel.h>
 extern "C" {
 struct PscLncAppParam {
     uint32_t size;
@@ -126,15 +127,47 @@ bool Ps4System::tryLaunchDaemon(const char* titleId) {
 #ifdef __PS4__
     PscLncAppParam param {};
     param.size = sizeof(PscLncAppParam);
-    param.user_id = static_cast<uint32_t>(userId_);
+    param.user_id = 0xFFFFFFFFu;
     param.app_opt = 0;
     param.crash_report = 0;
-    param.check_flag = 0;  // LaunchApp_None
+    param.check_flag = 2u;  // SkipSystemUpdateCheck
     const int32_t rc = sceSystemServiceLaunchApp(titleId, nullptr, &param);
-    char buf[128];
-    std::snprintf(buf, sizeof(buf), "sceSystemServiceLaunchApp(%s) rc=0x%08X", titleId, static_cast<unsigned>(rc));
-    PSC_LOG_INFO("UI-SYS", buf);
-    return (rc >= 0) || (static_cast<uint32_t>(rc) == 0x80940004u);
+    {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "sceSystemServiceLaunchApp(%s) rc=0x%08X", titleId, static_cast<unsigned>(rc));
+        PSC_LOG_INFO("UI-SYS", buf);
+    }
+    if (rc >= 0 || static_cast<uint32_t>(rc) == 0x80940004u) {
+        return true;
+    }
+
+    const int32_t lncMod = static_cast<int32_t>(
+        sceKernelLoadStartModule("/system/common/lib/libSceLncUtil.sprx", 0, nullptr, 0, nullptr, nullptr));
+    if (lncMod >= 0) {
+        using LncInitFn = int32_t (*)(void);
+        using LncLaunchFn = uint32_t (*)(const char*, const char*[], PscLncAppParam*);
+        void* pInit = nullptr;
+        void* pLaunch = nullptr;
+        sceKernelDlsym(lncMod, "sceLncUtilInitialize", &pInit);
+        sceKernelDlsym(lncMod, "sceLncUtilLaunchApp", &pLaunch);
+        auto fnInit = reinterpret_cast<LncInitFn>(pInit);
+        auto fnLaunch = reinterpret_cast<LncLaunchFn>(pLaunch);
+        if (fnInit) {
+            fnInit();
+        }
+        if (fnLaunch) {
+            const uint32_t lrc = fnLaunch(titleId, nullptr, &param);
+            char lbuf[128];
+            std::snprintf(lbuf, sizeof(lbuf), "sceLncUtilLaunchApp(%s) rc=0x%08X", titleId, static_cast<unsigned>(lrc));
+            PSC_LOG_INFO("UI-SYS", lbuf);
+            return ((lrc & 0x80000000u) == 0) || (lrc == 0x80940004u);
+        }
+    } else {
+        char lbuf[96];
+        std::snprintf(lbuf, sizeof(lbuf), "libSceLncUtil.sprx load failed: 0x%08X", static_cast<unsigned>(lncMod));
+        PSC_LOG_WARN("UI-SYS", lbuf);
+    }
+    return false;
 #else
     return false;
 #endif

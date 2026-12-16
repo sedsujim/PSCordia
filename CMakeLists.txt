@@ -123,8 +123,6 @@ if(PS4)
 
     target_link_libraries(pscordiad PRIVATE
         pscordia_runtime
-        SceAudioOut
-        SceAudioIn
         SceUserService
         SceSysmodule
         SceNet
@@ -132,6 +130,7 @@ if(PS4)
         SceSystemService
     )
 
+    set(DAEMON_AUTH_INFO "000000000000000000000000001C004000FF000000000080000000000000000000000000000000000000008000400040000000000000008000000000000000080040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
     add_custom_command(
         OUTPUT "${CMAKE_BINARY_DIR}/pscordiad.self"
         COMMAND ${CMAKE_COMMAND} -E env "OO_PS4_TOOLCHAIN=${OPENORBIS_DIR}"
@@ -139,7 +138,9 @@ if(PS4)
             "-in=${CMAKE_BINARY_DIR}/pscordiad.elf"
             "-out=${CMAKE_BINARY_DIR}/pscordiad.oelf"
             "--eboot" "${CMAKE_BINARY_DIR}/pscordiad.self"
+            "--ptype" "fake"
             "--paid" "0x3800000000000011"
+            "--authinfo" "${DAEMON_AUTH_INFO}"
         DEPENDS pscordiad
         VERBATIM
     )

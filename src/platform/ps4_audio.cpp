@@ -12,9 +12,102 @@
 
 #ifdef __PS4__
 #include <orbis/AudioOut.h>
+#include <orbis/libkernel.h>
 #endif
 
 namespace pscordia {
+
+namespace {
+
+#ifdef __PS4__
+struct DynamicAudioApi {
+    using AudioOutInitFn = int32_t (*)(void);
+    using AudioOutOpenFn = int32_t (*)(int32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t);
+    using AudioOutSetVolFn = int32_t (*)(int32_t, int32_t, int32_t*);
+    using AudioOutOutputFn = int32_t (*)(int32_t, const void*);
+    using AudioOutCloseFn = int32_t (*)(int32_t);
+
+    using AudioInInitFn = int32_t (*)(void);
+    using AudioInOpenFn = int32_t (*)(int32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+    using AudioInInputFn = int32_t (*)(int32_t, void*);
+    using AudioInCloseFn = int32_t (*)(int32_t);
+
+    AudioOutInitFn outInit = nullptr;
+    AudioOutOpenFn outOpen = nullptr;
+    AudioOutSetVolFn outSetVolume = nullptr;
+    AudioOutOutputFn outOutput = nullptr;
+    AudioOutCloseFn outClose = nullptr;
+
+    AudioInInitFn inInit = nullptr;
+    AudioInOpenFn inOpen = nullptr;
+    AudioInInputFn inInput = nullptr;
+    AudioInCloseFn inClose = nullptr;
+
+    bool loadedOut = false;
+    bool loadedIn = false;
+
+    void ensureLoaded() {
+        if (!loadedOut) {
+            int32_t outMod = static_cast<int32_t>(
+                sceKernelLoadStartModule("/system/common/lib/libSceAudioOut.sprx", 0, nullptr, 0, nullptr, nullptr));
+            if (outMod < 0) {
+                outMod = static_cast<int32_t>(
+                    sceKernelLoadStartModule("libSceAudioOut.sprx", 0, nullptr, 0, nullptr, nullptr));
+            }
+            if (outMod >= 0) {
+                auto resolveOut = [&](const char* sym) -> void* {
+                    void* p = nullptr;
+                    sceKernelDlsym(outMod, sym, &p);
+                    return p;
+                };
+                outInit = reinterpret_cast<AudioOutInitFn>(resolveOut("sceAudioOutInit"));
+                outOpen = reinterpret_cast<AudioOutOpenFn>(resolveOut("sceAudioOutOpen"));
+                outSetVolume = reinterpret_cast<AudioOutSetVolFn>(resolveOut("sceAudioOutSetVolume"));
+                outOutput = reinterpret_cast<AudioOutOutputFn>(resolveOut("sceAudioOutOutput"));
+                outClose = reinterpret_cast<AudioOutCloseFn>(resolveOut("sceAudioOutClose"));
+                loadedOut = (outInit && outOpen && outSetVolume && outOutput && outClose);
+                PSC_LOG_INFO("AUD", std::string("libSceAudioOut.sprx mod=") + std::to_string(outMod) +
+                             " resolved=" + (loadedOut ? "1" : "0"));
+            } else {
+                char buf[80];
+                std::snprintf(buf, sizeof(buf), "libSceAudioOut.sprx load failed: 0x%08X", static_cast<unsigned>(outMod));
+                PSC_LOG_WARN("AUD", buf);
+            }
+        }
+
+        if (!loadedIn) {
+            int32_t inMod = static_cast<int32_t>(
+                sceKernelLoadStartModule("/system/common/lib/libSceAudioIn.sprx", 0, nullptr, 0, nullptr, nullptr));
+            if (inMod < 0) {
+                inMod = static_cast<int32_t>(
+                    sceKernelLoadStartModule("libSceAudioIn.sprx", 0, nullptr, 0, nullptr, nullptr));
+            }
+            if (inMod >= 0) {
+                auto resolveIn = [&](const char* sym) -> void* {
+                    void* p = nullptr;
+                    sceKernelDlsym(inMod, sym, &p);
+                    return p;
+                };
+                inInit = reinterpret_cast<AudioInInitFn>(resolveIn("sceAudioInInit"));
+                inOpen = reinterpret_cast<AudioInOpenFn>(resolveIn("sceAudioInOpen"));
+                inInput = reinterpret_cast<AudioInInputFn>(resolveIn("sceAudioInInput"));
+                inClose = reinterpret_cast<AudioInCloseFn>(resolveIn("sceAudioInClose"));
+                loadedIn = (inInit && inOpen && inInput && inClose);
+                PSC_LOG_INFO("AUD", std::string("libSceAudioIn.sprx mod=") + std::to_string(inMod) +
+                             " resolved=" + (loadedIn ? "1" : "0"));
+            } else {
+                char buf[80];
+                std::snprintf(buf, sizeof(buf), "libSceAudioIn.sprx load failed: 0x%08X", static_cast<unsigned>(inMod));
+                PSC_LOG_WARN("AUD", buf);
+            }
+        }
+    }
+};
+
+DynamicAudioApi gAudioApi;
+#endif
+
+}  // namespace
 
 Ps4Audio::Ps4Audio()
     : micRing_(std::make_unique<SpscRingBuffer<int16_t, 16384>>()),
@@ -42,66 +135,118 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
     streamPlaybackRing_->clear();
 
 #ifdef __PS4__
-    sceAudioOutInit();
+    gAudioApi.ensureLoaded();
 
-    std::array<int32_t, 3> order {
-        static_cast<int32_t>(cfg.outputPort),
-        static_cast<int32_t>(AudioOutPortPreference::Bgm),
-        static_cast<int32_t>(AudioOutPortPreference::Main)
-    };
+    if (gAudioApi.loadedOut) {
+        const int32_t outInitRc = gAudioApi.outInit();
+        {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "sceAudioOutInit rc=0x%08X", static_cast<unsigned>(outInitRc));
+            PSC_LOG_INFO("AUD", buf);
+        }
 
-    for (size_t i = 0; i < order.size(); ++i) {
-        const int32_t portType = order[i];
-        bool duplicate = false;
-        for (size_t j = 0; j < i; ++j) {
-            if (order[j] == portType) {
-                duplicate = true;
+        std::array<int32_t, 3> order {
+            static_cast<int32_t>(cfg.outputPort),
+            static_cast<int32_t>(AudioOutPortPreference::Bgm),
+            static_cast<int32_t>(AudioOutPortPreference::Main)
+        };
+
+        for (size_t i = 0; i < order.size(); ++i) {
+            const int32_t portType = order[i];
+            bool duplicate = false;
+            for (size_t j = 0; j < i; ++j) {
+                if (order[j] == portType) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) {
+                continue;
+            }
+
+            const int32_t h = gAudioApi.outOpen(
+                userId_,
+                portType,
+                0,
+                kHwGrainSamples,
+                kSampleRate,
+                ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
+            if (h >= 0) {
+                outHandle_ = h;
+                int32_t vols[8] = { 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768 };
+                gAudioApi.outSetVolume(outHandle_, 0x3, vols);
+                spkOpen_.store(true);
+                char buf[96];
+                std::snprintf(buf, sizeof(buf), "libSceAudioOut opened (user=0x%X port_type=%d, 48kHz stereo)",
+                              static_cast<unsigned>(userId_), portType);
+                PSC_LOG_INFO("AUD", buf);
                 break;
+            } else {
+                char buf[96];
+                std::snprintf(buf, sizeof(buf), "sceAudioOutOpen(user=0x%X port=%d) failed: 0x%08X",
+                              static_cast<unsigned>(userId_), portType, static_cast<unsigned>(h));
+                PSC_LOG_WARN("AUD", buf);
             }
         }
-        if (duplicate) {
-            continue;
+
+        if (outHandle_ < 0) {
+            constexpr int32_t kSystemUserId = 0xFF;
+            for (int32_t sysPort : { static_cast<int32_t>(AudioOutPortPreference::Bgm),
+                                     static_cast<int32_t>(AudioOutPortPreference::Voice) }) {
+                const int32_t h = gAudioApi.outOpen(
+                    kSystemUserId,
+                    sysPort,
+                    0,
+                    kHwGrainSamples,
+                    kSampleRate,
+                    ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
+                if (h >= 0) {
+                    outHandle_ = h;
+                    int32_t vols[8] = { 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768 };
+                    gAudioApi.outSetVolume(outHandle_, 0x3, vols);
+                    spkOpen_.store(true);
+                    char buf[96];
+                    std::snprintf(buf, sizeof(buf), "libSceAudioOut opened (user=0xFF port_type=%d)", sysPort);
+                    PSC_LOG_INFO("AUD", buf);
+                    break;
+                } else {
+                    char buf[96];
+                    std::snprintf(buf, sizeof(buf), "sceAudioOutOpen(user=0xFF port=%d) failed: 0x%08X",
+                                  sysPort, static_cast<unsigned>(h));
+                    PSC_LOG_WARN("AUD", buf);
+                }
+            }
         }
 
-        outHandle_ = sceAudioOutOpen(
-            userId_,
-            static_cast<OrbisAudioOutPort>(portType),
-            0,
-            kHwGrainSamples,
-            kSampleRate,
-            ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
-        if (outHandle_ >= 0) {
-            int32_t vols[8] = { 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768 };
-            sceAudioOutSetVolume(outHandle_, 0x3, vols);
-            spkOpen_.store(true);
-            char buf[96];
-            std::snprintf(buf, sizeof(buf), "libSceAudioOut opened (port_type=%d, 48kHz stereo)", portType);
+        if (outHandle_ < 0) {
+            PSC_LOG_WARN("AUD", "All sceAudioOutOpen attempts failed");
+        }
+    }
+
+    if (gAudioApi.loadedIn) {
+        const int32_t inInitRc = gAudioApi.inInit();
+        {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "sceAudioInInit rc=0x%08X", static_cast<unsigned>(inInitRc));
             PSC_LOG_INFO("AUD", buf);
-            break;
         }
-    }
-
-    if (outHandle_ < 0) {
-        PSC_LOG_WARN("AUD", "All sceAudioOutOpen attempts failed");
-    }
-
-    sceAudioInInit();
-    inSampleRate_ = 16000;
-    inHandle_ = sceAudioInOpen(userId_, PS4_AUDIO_IN_PORT_TYPE_VOICE, 0, kHwGrainSamples, 16000, 0);
-    if (inHandle_ < 0) {
-        inSampleRate_ = kSampleRate;
-        inHandle_ = sceAudioInOpen(userId_, 1u /* GENERAL */, 0, kHwGrainSamples, kSampleRate, 0);
-    }
-    if (inHandle_ >= 0) {
-        micOpen_.store(true);
-        char buf[96];
-        std::snprintf(buf, sizeof(buf), "libSceAudioIn opened (%uHz mono, handle=%d)",
-                      static_cast<unsigned>(inSampleRate_), inHandle_);
-        PSC_LOG_INFO("AUD", buf);
-    } else {
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "sceAudioInOpen failed: 0x%08X", static_cast<unsigned>(inHandle_));
-        PSC_LOG_WARN("AUD", buf);
+        inSampleRate_ = 16000;
+        inHandle_ = gAudioApi.inOpen(userId_, PS4_AUDIO_IN_PORT_TYPE_VOICE, 0, kHwGrainSamples, 16000, 0);
+        if (inHandle_ < 0) {
+            inSampleRate_ = kSampleRate;
+            inHandle_ = gAudioApi.inOpen(userId_, 1u /* GENERAL */, 0, kHwGrainSamples, kSampleRate, 0);
+        }
+        if (inHandle_ >= 0) {
+            micOpen_.store(true);
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "libSceAudioIn opened (%uHz mono, handle=%d)",
+                          static_cast<unsigned>(inSampleRate_), inHandle_);
+            PSC_LOG_INFO("AUD", buf);
+        } else {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "sceAudioInOpen failed: 0x%08X", static_cast<unsigned>(inHandle_));
+            PSC_LOG_WARN("AUD", buf);
+        }
     }
 #endif
 
@@ -124,12 +269,12 @@ void Ps4Audio::shutdown() {
     }
 
 #ifdef __PS4__
-    if (inHandle_ >= 0) {
-        sceAudioInClose(inHandle_);
+    if (inHandle_ >= 0 && gAudioApi.inClose) {
+        gAudioApi.inClose(inHandle_);
         inHandle_ = -1;
     }
-    if (outHandle_ >= 0) {
-        sceAudioOutClose(outHandle_);
+    if (outHandle_ >= 0 && gAudioApi.outClose) {
+        gAudioApi.outClose(outHandle_);
         outHandle_ = -1;
     }
 #endif
@@ -181,8 +326,8 @@ void Ps4Audio::captureLoop() {
 
     while (running_.load(std::memory_order_relaxed)) {
 #ifdef __PS4__
-        if (inHandle_ >= 0) {
-            const int32_t rc = sceAudioInInput(inHandle_, grain);
+        if (inHandle_ >= 0 && gAudioApi.inInput) {
+            const int32_t rc = gAudioApi.inInput(inHandle_, grain);
             if (rc < 0) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
@@ -300,8 +445,8 @@ void Ps4Audio::playbackLoop() {
         }
 
 #ifdef __PS4__
-        if (outHandle_ >= 0) {
-            sceAudioOutOutput(outHandle_, grainStereo);
+        if (outHandle_ >= 0 && gAudioApi.outOutput) {
+            gAudioApi.outOutput(outHandle_, grainStereo);
         } else {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }

@@ -17,6 +17,7 @@ enum class UiPane {
 
 struct UiViewState {
     bool daemonConnected = false;
+    bool daemonIsExternal = false;
     DaemonStateSnapshot snapshot;
     UiPane activePane = UiPane::Guilds;
     int selectedGuildIdx = 0;

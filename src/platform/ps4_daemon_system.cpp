@@ -10,6 +10,7 @@
 #include <orbis/UserService.h>
 extern "C" {
 int32_t sceSystemServiceRegisterDaemon(void);
+int32_t sceUserServiceGetForegroundUser(int32_t* userId);
 }
 #endif
 
@@ -25,13 +26,19 @@ bool Ps4DaemonSystem::init() {
     }
 
 #ifdef __PS4__
-    // Cargar módulos internos cuando se ejecuta como payload GoldHEN o daemon
-    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SYSTEM_SERVICE);
-    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_USER_SERVICE);
-    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
-    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NETCTL);
-    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AUDIOOUT);
-    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AUDIOIN);
+    // Cargar módulos internos cuando se ejecuta como daemon de sistema
+    auto loadIntMod = [](const char* label, uint32_t id) {
+        const int32_t rc = sceSysmoduleLoadModuleInternal(id);
+        char buf[80];
+        std::snprintf(buf, sizeof(buf), "LoadModuleInternal(%s)=0x%08X", label, static_cast<unsigned>(rc));
+        PSC_LOG_INFO("DMN-SYS", buf);
+    };
+    loadIntMod("SYSTEM_SERVICE", ORBIS_SYSMODULE_INTERNAL_SYSTEM_SERVICE);
+    loadIntMod("USER_SERVICE", ORBIS_SYSMODULE_INTERNAL_USER_SERVICE);
+    loadIntMod("NET", ORBIS_SYSMODULE_INTERNAL_NET);
+    loadIntMod("NETCTL", ORBIS_SYSMODULE_INTERNAL_NETCTL);
+    loadIntMod("AUDIOOUT", ORBIS_SYSMODULE_INTERNAL_AUDIOOUT);
+    loadIntMod("AUDIOIN", ORBIS_SYSMODULE_INTERNAL_AUDIOIN);
 
     const int32_t regRc = sceSystemServiceRegisterDaemon();
     {
@@ -41,7 +48,7 @@ bool Ps4DaemonSystem::init() {
     }
 
     OrbisUserServiceInitializeParams usParams {};
-    usParams.priority = 700;
+    usParams.priority = 256;
     const int32_t usRc = sceUserServiceInitialize(&usParams);
     if (usRc < 0) {
         char buf[64];
@@ -49,7 +56,7 @@ bool Ps4DaemonSystem::init() {
         PSC_LOG_WARN("DMN-SYS", buf);
     }
 
-    if (sceUserServiceGetInitialUser(&userId_) < 0) {
+    if (sceUserServiceGetForegroundUser(&userId_) < 0 && sceUserServiceGetInitialUser(&userId_) < 0) {
         userId_ = 0x10000000;
         PSC_LOG_WARN("DMN-SYS", "Using fallback initial userId");
     } else {

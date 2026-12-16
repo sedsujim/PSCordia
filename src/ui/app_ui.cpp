@@ -231,8 +231,13 @@ void AppUi::render(const UiViewState& state) {
     }
     drawText("PSCordia", 86, 18, kColText, fontTitle_);
 
-    const std::string dmnText = state.daemonConnected ? "Daemon: Conectado" : "Daemon: Desconectado";
-    drawRect(250, 20, 14, 14, state.daemonConnected ? kColGreen : kColRed);
+    const std::string dmnText = state.daemonIsExternal
+        ? "Daemon: 2do Plano"
+        : (state.daemonConnected ? "Daemon: Embebido" : "Daemon: Desconectado");
+    const SDL_Color dmnCol = state.daemonIsExternal
+        ? kColGreen
+        : (state.daemonConnected ? kColYellow : kColRed);
+    drawRect(250, 20, 14, 14, dmnCol);
     drawText(dmnText, 272, 16, kColText, fontSmall_);
 
     const SDL_Color gwCol = (snap.gatewayStatus == ConnectionStatus::Connected)

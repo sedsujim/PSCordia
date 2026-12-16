@@ -119,11 +119,12 @@ int main(int /*argc*/, char* /*argv*/[]) {
             triedDaemonLaunch = true;
             sys.tryLaunchDaemon("PSCD00002");
         }
-        if (!ipcClient.isConnected() && !embeddedDaemon.isRunning() && (nowMs - uiStartMs) >= 4000) {
+        if (!ipcClient.isConnected() && !embeddedDaemon.isRunning() && (nowMs - uiStartMs) >= 5500) {
             PSC_LOG_INFO("UI-MAIN", "No external pscordiad detected; starting embedded DaemonRuntime fallback");
             embeddedDaemon.start(sys.userId(), true);
         }
         view.daemonConnected = ipcClient.isConnected();
+        view.daemonIsExternal = view.daemonConnected && !embeddedDaemon.isRunning();
 
         if (view.daemonConnected && !wasConnected) {
             ipcClient.sendCommand(ipc::makeCmdGetState());
