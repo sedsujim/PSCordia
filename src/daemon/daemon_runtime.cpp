@@ -39,10 +39,13 @@ bool DaemonRuntime::start(int32_t userId, bool manageAudio) {
     }
     userId_ = userId;
     manageAudio_ = manageAudio;
+    PSC_LOG_INFO("DAEMON", "Spawning DaemonRuntime worker thread...");
     if (!worker_.start([this]() { runLoop(); })) {
+        PSC_LOG_ERROR("DAEMON", "DaemonRuntime worker_.start() failed");
         running_.store(false);
         return false;
     }
+    PSC_LOG_INFO("DAEMON", "DaemonRuntime worker thread started");
     return true;
 }
 
@@ -56,8 +59,10 @@ void DaemonRuntime::stop() {
 }
 
 void DaemonRuntime::runLoop() {
+    PSC_LOG_INFO("DAEMON", "[1/8] runLoop entered -> initPs4Crypto");
     initPs4Crypto();
 
+    PSC_LOG_INFO("DAEMON", "[2/8] loadConfigWithFallback");
     AppConfig config;
     std::string loadedPath;
     std::string cfgErr;
@@ -71,14 +76,17 @@ void DaemonRuntime::runLoop() {
         PSC_LOG_INFO("DAEMON", "Loaded config from " + loadedPath);
     }
 
+    PSC_LOG_INFO("DAEMON", "[3/8] Ps4Audio::init");
     auto audio = std::make_unique<Ps4Audio>();
     if (manageAudio_) {
         audio->init(userId_, config.audio);
     }
 
-    PSC_LOG_INFO("DAEMON", "Initializing RestClient / VoiceEngine / Gateway / IpcServer...");
+    PSC_LOG_INFO("DAEMON", "[4/8] Creating RestClient");
     auto rest = std::make_unique<RestClient>(config);
+    PSC_LOG_INFO("DAEMON", "[5/8] Creating VoiceEngine");
     auto voice = std::make_unique<VoiceEngine>(config, *audio);
+    PSC_LOG_INFO("DAEMON", "[6/8] Creating GatewayClient & IpcServer");
     auto gateway = std::make_unique<GatewayClient>(config);
     auto ipcServer = std::make_unique<IpcServer>();
 
@@ -189,14 +197,17 @@ void DaemonRuntime::runLoop() {
     };
 
     if (configOk) {
+        PSC_LOG_INFO("DAEMON", "[7/8] Starting GatewayClient");
         gateway->start(wireGatewayCallbacks());
     }
 
+    PSC_LOG_INFO("DAEMON", "[8/8] Starting IpcServer");
     ipcServer->start(config.ipcPort, [&](int clientFd, const nlohmann::json& cmd) {
         std::lock_guard<std::mutex> lk(taskMutex);
         taskQueue.push_back(DaemonTask{clientFd, cmd});
     });
 
+    PSC_LOG_INFO("DAEMON", "DaemonRuntime entering main event loop");
     auto lastTelemetry = std::chrono::steady_clock::now();
 
     while (running_.load(std::memory_order_relaxed)) {

@@ -199,6 +199,9 @@ void GatewayClient::handlePayload(const std::string& rawJson) {
         std::vector<Guild> guilds;
         if (d.contains("guilds") && d["guilds"].is_array()) {
             for (const auto& gItem : d["guilds"]) {
+                if (gItem.value("unavailable", false)) {
+                    continue;
+                }
                 Guild g;
                 g.id = gItem.value("id", "");
                 if (gItem.contains("properties") && gItem["properties"].is_object()) {

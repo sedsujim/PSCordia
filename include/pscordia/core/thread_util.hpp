@@ -14,7 +14,7 @@ namespace pscordia {
  */
 class LargeStackThread {
 public:
-    static constexpr size_t kDefaultStackBytes = 2u * 1024u * 1024u;
+    static constexpr size_t kDefaultStackBytes = 512u * 1024u;
 
     LargeStackThread() = default;
     ~LargeStackThread() {
@@ -35,11 +35,16 @@ public:
         auto payload = std::make_unique<std::function<void()>>(std::move(fn));
 
         pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, stackBytes);
+        int rc = -1;
+        if (pthread_attr_init(&attr) == 0) {
+            pthread_attr_setstacksize(&attr, stackBytes);
+            rc = pthread_create(&thread_, &attr, &LargeStackThread::trampoline, payload.get());
+            pthread_attr_destroy(&attr);
+        }
 
-        const int rc = pthread_create(&thread_, &attr, &LargeStackThread::trampoline, payload.get());
-        pthread_attr_destroy(&attr);
+        if (rc != 0) {
+            rc = pthread_create(&thread_, nullptr, &LargeStackThread::trampoline, payload.get());
+        }
 
         if (rc != 0) {
             return false;

@@ -10,9 +10,17 @@
 
 #ifdef __PS4__
 #include <orbis/Sysmodule.h>
+#include <unistd.h>
 extern "C" {
 // No incluir <orbis/Random.h> porque declara `void sceRandomGetRandomNumber();` sin argumentos.
 int32_t sceRandomGetRandomNumber(void* buf, size_t size);
+long __real_sysconf(int name);
+long __wrap_sysconf(int name) {
+    if (name == _SC_PAGESIZE || name == _SC_PAGE_SIZE) {
+        return 16384L;  // PS4 Orbis OS page size (16 KiB)
+    }
+    return __real_sysconf(name);
+}
 }
 #endif
 
@@ -23,6 +31,11 @@ namespace {
 constexpr size_t kSceRandomMaxChunk = 64;
 std::once_flag gCryptoInitFlag;
 std::atomic<uint64_t> gFallbackSeq{0x9E3779B97F4A7C15ULL};
+std::atomic<bool> gSceRandomLoaded{false};
+
+void sodiumMisuseCallback() {
+    PSC_LOG_ERROR("CRYPTO", "libsodium triggered sodium_misuse()!");
+}
 
 uint64_t splitMix64Next(uint64_t& state) {
     state += 0x9E3779B97F4A7C15ULL;
@@ -68,12 +81,14 @@ void fillRandomBytes(void* buf, size_t len) {
     size_t offset = 0;
 
 #ifdef __PS4__
-    while (offset < len) {
-        const size_t chunk = (len - offset) > kSceRandomMaxChunk ? kSceRandomMaxChunk : (len - offset);
-        if (sceRandomGetRandomNumber(dst + offset, chunk) != 0) {
-            break;
+    if (gSceRandomLoaded.load(std::memory_order_acquire)) {
+        while (offset < len) {
+            const size_t chunk = (len - offset) > kSceRandomMaxChunk ? kSceRandomMaxChunk : (len - offset);
+            if (sceRandomGetRandomNumber(dst + offset, chunk) != 0) {
+                break;
+            }
+            offset += chunk;
         }
-        offset += chunk;
     }
 #endif
 
@@ -101,12 +116,24 @@ int mbedtlsPs4EntropySource(void* /*data*/, unsigned char* output, size_t len, s
 
 void initPs4Crypto() {
     std::call_once(gCryptoInitFlag, []() {
+        PSC_LOG_INFO("CRYPTO", "initPs4Crypto() enter");
 #ifdef __PS4__
         const int32_t modRc = sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM);
-        if (modRc < 0) {
-            PSC_LOG_WARN("CRYPTO", "sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM) failed; fallback PRNG enabled");
+        if (modRc >= 0) {
+            gSceRandomLoaded.store(true, std::memory_order_release);
+            PSC_LOG_INFO("CRYPTO", "ORBIS_SYSMODULE_RANDOM loaded rc=" + std::to_string(modRc));
+        } else {
+            PSC_LOG_WARN("CRYPTO", "sceSysmoduleLoadModule(ORBIS_SYSMODULE_RANDOM) failed rc=" + std::to_string(modRc) + "; fallback PRNG enabled");
         }
+        uint8_t probe[16]{};
+        fillRandomBytes(probe, sizeof(probe));
+        PSC_LOG_INFO("CRYPTO", "RNG probe ok");
         randombytes_set_implementation(&gOrbisRandomImpl);
+#endif
+        sodium_set_misuse_handler(&sodiumMisuseCallback);
+#ifdef __PS4__
+        const long ps = sysconf(_SC_PAGESIZE);
+        PSC_LOG_INFO("CRYPTO", "sysconf(_SC_PAGESIZE)=" + std::to_string(ps));
 #endif
         if (sodium_init() < 0) {
             PSC_LOG_ERROR("CRYPTO", "sodium_init() returned < 0");
