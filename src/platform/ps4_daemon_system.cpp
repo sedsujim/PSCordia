@@ -7,8 +7,10 @@
 #include <orbis/Net.h>
 #include <orbis/NetCtl.h>
 #include <orbis/Sysmodule.h>
-#include <orbis/SystemService.h>
 #include <orbis/UserService.h>
+extern "C" {
+int32_t sceSystemServiceRegisterDaemon(void);
+}
 #endif
 
 namespace pscordia {

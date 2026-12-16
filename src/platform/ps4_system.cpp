@@ -12,8 +12,18 @@
 #include <orbis/Net.h>
 #include <orbis/NetCtl.h>
 #include <orbis/Sysmodule.h>
-#include <orbis/SystemService.h>
 #include <orbis/UserService.h>
+extern "C" {
+struct PscLncAppParam {
+    uint32_t size;
+    uint32_t user_id;
+    uint32_t app_opt;
+    uint64_t crash_report;
+    uint32_t check_flag;
+};
+int32_t sceSystemServiceLoadExec(const char* path, const char* args[]);
+int32_t sceSystemServiceLaunchApp(const char* titleId, const char* argv[], PscLncAppParam* param);
+}
 #endif
 
 namespace pscordia {
@@ -114,12 +124,12 @@ bool Ps4System::tryLaunchDaemon(const char* titleId) {
         return false;
     }
 #ifdef __PS4__
-    LncAppParam param {};
-    param.size = sizeof(LncAppParam);
+    PscLncAppParam param {};
+    param.size = sizeof(PscLncAppParam);
     param.user_id = static_cast<uint32_t>(userId_);
     param.app_opt = 0;
     param.crash_report = 0;
-    param.LaunchAppCheck_flag = LaunchApp_None;
+    param.check_flag = 0;  // LaunchApp_None
     const int32_t rc = sceSystemServiceLaunchApp(titleId, nullptr, &param);
     char buf[128];
     std::snprintf(buf, sizeof(buf), "sceSystemServiceLaunchApp(%s) rc=0x%08X", titleId, static_cast<unsigned>(rc));
