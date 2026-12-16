@@ -155,7 +155,7 @@ void Ps4VideoCapture::captureLoop() {
         return;
     }
     if (running_.load(std::memory_order_relaxed)) {
-        const std::string msg = "Captura H.264 no disponible (Avcap bloqueo/sandbox y sin ps4-stream en 127.0.0.1:5900)";
+        const std::string msg = "Go Live requiere el payload ps4-stream-720p.elf en GoldHEN (puerto 5900)";
         PSC_LOG_ERROR("VCAP", msg);
         if (errorCb_) {
             errorCb_(msg);

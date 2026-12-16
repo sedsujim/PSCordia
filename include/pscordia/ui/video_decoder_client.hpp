@@ -51,6 +51,7 @@ private:
     int ffSwsH_ = 0;
     int ffSwsFmt_ = -1;
     uint64_t decodedFrames_ = 0;
+    uint64_t rxPackets_ = 0;
 };
 
 }  // namespace pscordia

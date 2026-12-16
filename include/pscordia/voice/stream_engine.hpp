@@ -83,12 +83,29 @@ private:
                              uint16_t& outExternalPort);
     void sendDaveKeyPackage();
     void sendReadyForTransition(uint16_t transitionId);
+    void sendMediaSinkWants();
     void notifyStatus(StreamStatus st);
+
+    struct RtpVideoPacket {
+        uint16_t seq = 0;
+        std::vector<uint8_t> payload;
+    };
+
+    struct PendingVideoFrame {
+        uint32_t rtpTs = 0;
+        uint32_t ssrc = 0;
+        uint8_t codecPt = 0;
+        int64_t firstPktMs = 0;
+        bool hasMarker = false;
+        uint16_t markerSeq = 0;
+        std::vector<RtpVideoPacket> packets;
+    };
 
     void receiveAndProcessUdp(int64_t nowMs);
     void handleH264Rtp(const uint8_t* media, size_t mediaLen, uint32_t rtpTs, bool marker);
     void handleVp8Rtp(const uint8_t* media, size_t mediaLen, uint32_t rtpTs, bool marker);
-    void decryptAndForwardVideoFrame(int codecType);
+    void assembleAndForwardPending(const PendingVideoFrame& pf, int64_t nowMs);
+    bool decryptAndForwardVideoFrame(int codecType);
     void sendRtcpPli(uint32_t mediaSsrc);
 
     void publishEncodedH264(const uint8_t* annexBData, size_t len, uint64_t pts90k);
@@ -143,14 +160,19 @@ private:
     // Decodificación Opus RX y ensamblaje de frames comprimidos
     void* opusDec_ = nullptr;
 
+    std::vector<PendingVideoFrame> pendingFrames_;
     std::vector<uint8_t> frameAssembly_;
     int assemblyCodec_ = 0;  // 101=H264, 103=VP8
     uint32_t assemblyTs_ = 0;
     bool assemblyHasTs_ = false;
+    bool hasForwardedKeyframe_ = false;
     int64_t lastDecodedFrameMs_ = 0;
     int64_t lastPliSentMs_ = 0;
     uint64_t decodedVideoFrames_ = 0;
     uint64_t rxVideoDaveFailCount_ = 0;
+    uint32_t rxVideoDiagCount_ = 0;
+    uint32_t rxVideoDropCount_ = 0;
+    uint32_t pliSentCount_ = 0;
     uint64_t sentVideoFrames_ = 0;
 };
 

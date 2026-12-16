@@ -123,6 +123,7 @@ void VideoDecoderClient::releaseDecoder() {
     ffSwsFmt_ = -1;
 #endif
     decodedFrames_ = 0;
+    rxPackets_ = 0;
 }
 
 void VideoDecoderClient::decodeAndStore(uint32_t codecId, const uint8_t* data, size_t len) {
@@ -132,15 +133,20 @@ void VideoDecoderClient::decodeAndStore(uint32_t codecId, const uint8_t* data, s
         releaseDecoder();
         const AVCodec* codec = avcodec_find_decoder(static_cast<AVCodecID>(targetCodecId));
         if (!codec) {
+            PSC_LOG_ERROR("UI-VID", "avcodec_find_decoder failed for codec=" + std::to_string(targetCodecId));
             return;
         }
         AVCodecContext* ctx = avcodec_alloc_context3(codec);
         if (!ctx) {
+            PSC_LOG_ERROR("UI-VID", "avcodec_alloc_context3 failed");
             return;
         }
-        ctx->thread_count = 2;
+        ctx->thread_count = 1;
         ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
-        if (avcodec_open2(ctx, codec, nullptr) < 0) {
+        const int openRc = avcodec_open2(ctx, codec, nullptr);
+        if (openRc < 0) {
+            PSC_LOG_ERROR("UI-VID", "avcodec_open2 failed rc=" + std::to_string(openRc) +
+                          " codec=" + (codec->name ? codec->name : "?"));
             avcodec_free_context(&ctx);
             return;
         }
@@ -149,6 +155,7 @@ void VideoDecoderClient::decodeAndStore(uint32_t codecId, const uint8_t* data, s
         if (!ffPkt_) ffPkt_ = av_packet_alloc();
         if (!ffFrame_) ffFrame_ = av_frame_alloc();
         if (!ffYuvFrame_) ffYuvFrame_ = av_frame_alloc();
+        PSC_LOG_INFO("UI-VID", std::string("Opened FFmpeg decoder: ") + (codec->name ? codec->name : "?"));
     }
 
     auto* ctx = static_cast<AVCodecContext*>(ffCodecCtx_);
@@ -162,11 +169,30 @@ void VideoDecoderClient::decodeAndStore(uint32_t codecId, const uint8_t* data, s
     av_packet_unref(pkt);
     pkt->data = const_cast<uint8_t*>(data);
     pkt->size = static_cast<int>(len);
-    if (avcodec_send_packet(ctx, pkt) < 0) {
+    const int sendRc = avcodec_send_packet(ctx, pkt);
+    if (sendRc < 0) {
+        if (rxPackets_ < 5) {
+            PSC_LOG_WARN("UI-VID", "RX pkt #" + std::to_string(rxPackets_) +
+                         " codec=" + std::to_string(codecId) +
+                         " len=" + std::to_string(len) +
+                         " sendRc=" + std::to_string(sendRc));
+        }
+        ++rxPackets_;
         return;
     }
 
-    while (avcodec_receive_frame(ctx, frame) == 0) {
+    const int recvRc = avcodec_receive_frame(ctx, frame);
+    if (rxPackets_ < 5) {
+        PSC_LOG_INFO("UI-VID", "RX pkt #" + std::to_string(rxPackets_) +
+                     " codec=" + std::to_string(codecId) +
+                     " len=" + std::to_string(len) +
+                     " sendRc=" + std::to_string(sendRc) +
+                     " recvRc=" + std::to_string(recvRc));
+    }
+    ++rxPackets_;
+
+    int curRc = recvRc;
+    while (curRc == 0) {
         if (frame->width <= 0 || frame->height <= 0) {
             continue;
         }
@@ -241,6 +267,7 @@ void VideoDecoderClient::decodeAndStore(uint32_t codecId, const uint8_t* data, s
             PSC_LOG_INFO("UI-VID", "Decoded video frames=" + std::to_string(decodedFrames_) +
                          " (" + std::to_string(frame->width) + "x" + std::to_string(frame->height) + ")");
         }
+        curRc = avcodec_receive_frame(ctx, frame);
     }
 #else
     (void)codecId;
@@ -285,12 +312,20 @@ void VideoDecoderClient::runLoop() {
                 break;
             }
 
+#if PSCORDIA_ENABLE_VIDEO
+            pktBuf.resize(len + AV_INPUT_BUFFER_PADDING_SIZE);
+            if (!recvExact(fd, pktBuf.data(), len, running_)) {
+                break;
+            }
+            std::memset(pktBuf.data() + len, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+#else
             pktBuf.resize(len);
             if (!recvExact(fd, pktBuf.data(), len, running_)) {
                 break;
             }
+#endif
 
-            decodeAndStore(codecId, pktBuf.data(), pktBuf.size());
+            decodeAndStore(codecId, pktBuf.data(), len);
         }
 
         close(fd);

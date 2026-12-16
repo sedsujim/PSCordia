@@ -31,6 +31,7 @@ public:
 
     bool readMicFrame48kMono(int16_t* dst960);
     bool writePlaybackFrame48kStereo(const int16_t* src960Stereo);
+    bool writeStreamPlaybackFrame48kStereo(const int16_t* src960Stereo);
 
     void setMuted(bool muted);
     bool isMuted() const { return muted_.load(std::memory_order_relaxed); }
@@ -64,6 +65,7 @@ private:
     // Reservados en heap para no saturar el stack en musl
     std::unique_ptr<SpscRingBuffer<int16_t, 16384>> micRing_;
     std::unique_ptr<SpscRingBuffer<int16_t, 32768>> playbackRing_;
+    std::unique_ptr<SpscRingBuffer<int16_t, 32768>> streamPlaybackRing_;
 };
 
 }  // namespace pscordia

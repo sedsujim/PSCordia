@@ -18,7 +18,8 @@ namespace pscordia {
 
 Ps4Audio::Ps4Audio()
     : micRing_(std::make_unique<SpscRingBuffer<int16_t, 16384>>()),
-      playbackRing_(std::make_unique<SpscRingBuffer<int16_t, 32768>>()) {}
+      playbackRing_(std::make_unique<SpscRingBuffer<int16_t, 32768>>()),
+      streamPlaybackRing_(std::make_unique<SpscRingBuffer<int16_t, 32768>>()) {}
 
 Ps4Audio::~Ps4Audio() {
     shutdown();
@@ -38,6 +39,7 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
     lastOutR_ = 0;
     micRing_->clear();
     playbackRing_->clear();
+    streamPlaybackRing_->clear();
 
 #ifdef __PS4__
     sceAudioOutInit();
@@ -159,6 +161,14 @@ bool Ps4Audio::writePlaybackFrame48kStereo(const int16_t* src960Stereo) {
     return playbackRing_->push(src960Stereo, stereoSamples) == stereoSamples;
 }
 
+bool Ps4Audio::writeStreamPlaybackFrame48kStereo(const int16_t* src960Stereo) {
+    if (!src960Stereo) {
+        return false;
+    }
+    constexpr size_t stereoSamples = static_cast<size_t>(kOpusFrameSamples) * 2;
+    return streamPlaybackRing_->push(src960Stereo, stereoSamples) == stereoSamples;
+}
+
 void Ps4Audio::setMuted(bool muted) {
     muted_.store(muted, std::memory_order_relaxed);
     if (muted) {
@@ -222,6 +232,7 @@ void Ps4Audio::captureLoop() {
 
 void Ps4Audio::playbackLoop() {
     int16_t grainStereo[kHwGrainSamples * 2] {};
+    int16_t streamStereo[kHwGrainSamples * 2] {};
 
     while (running_.load(std::memory_order_relaxed)) {
         constexpr size_t stereoCount = static_cast<size_t>(kHwGrainSamples) * 2;
@@ -232,6 +243,12 @@ void Ps4Audio::playbackLoop() {
             playbackRing_->discard(avail - kTargetPlayBacklog);
         }
 
+        const size_t streamAvail = streamPlaybackRing_->availableRead();
+        if (streamAvail > kMaxPlayBacklog) {
+            streamPlaybackRing_->discard(streamAvail - kTargetPlayBacklog);
+        }
+
+        bool hasVoice = false;
         if (playbackRing_->availableRead() >= stereoCount) {
             playbackRing_->pop(grainStereo, stereoCount);
             if (outputVolume_ != 1.0f) {
@@ -240,6 +257,26 @@ void Ps4Audio::playbackLoop() {
                     grainStereo[i] = static_cast<int16_t>(std::max(-32768.0f, std::min(32767.0f, s)));
                 }
             }
+            hasVoice = true;
+        } else {
+            std::memset(grainStereo, 0, sizeof(grainStereo));
+        }
+
+        bool hasStream = false;
+        if (streamPlaybackRing_->availableRead() >= stereoCount) {
+            streamPlaybackRing_->pop(streamStereo, stereoCount);
+            for (size_t i = 0; i < stereoCount; ++i) {
+                float ss = static_cast<float>(streamStereo[i]);
+                if (outputVolume_ != 1.0f) {
+                    ss *= outputVolume_;
+                }
+                const int32_t mixed = static_cast<int32_t>(grainStereo[i]) + static_cast<int32_t>(ss);
+                grainStereo[i] = static_cast<int16_t>(std::max<int32_t>(-32768, std::min<int32_t>(32767, mixed)));
+            }
+            hasStream = true;
+        }
+
+        if (hasVoice || hasStream) {
             lastOutL_ = grainStereo[stereoCount - 2];
             lastOutR_ = grainStereo[stereoCount - 1];
         } else {
