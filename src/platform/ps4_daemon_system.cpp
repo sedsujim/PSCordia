@@ -27,8 +27,8 @@ bool Ps4DaemonSystem::init() {
 
 #ifdef __PS4__
     // Cargar módulos internos cuando se ejecuta como daemon de sistema
-    auto loadIntMod = [](const char* label, uint32_t id) {
-        const int32_t rc = sceSysmoduleLoadModuleInternal(id);
+    auto loadIntMod = [](const char* label, OrbisSysModuleInternal id) {
+        const uint32_t rc = sceSysmoduleLoadModuleInternal(id);
         char buf[80];
         std::snprintf(buf, sizeof(buf), "LoadModuleInternal(%s)=0x%08X", label, static_cast<unsigned>(rc));
         PSC_LOG_INFO("DMN-SYS", buf);
