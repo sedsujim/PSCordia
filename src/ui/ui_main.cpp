@@ -11,15 +11,13 @@
 #include <SDL.h>
 #include <algorithm>
 #include <csignal>
-#include <cstdint>
 #include <fcntl.h>
-#include <signal.h>
 #include <unistd.h>
 
 namespace {
 
-void writeCrashLog(int sig, void* addr) {
-    char buf[96];
+void writeCrashLog(int sig) {
+    char buf[48];
     int idx = 0;
     const char prefix[] = "\n[CRASH] signal=";
     for (size_t i = 0; i < sizeof(prefix) - 1; ++i) {
@@ -40,22 +38,6 @@ void writeCrashLog(int sig, void* addr) {
     for (int i = nlen - 1; i >= 0; --i) {
         buf[idx++] = num[i];
     }
-
-    const char mid[] = " addr=0x";
-    for (size_t i = 0; i < sizeof(mid) - 1; ++i) {
-        buf[idx++] = mid[i];
-    }
-
-    const uintptr_t val = reinterpret_cast<uintptr_t>(addr);
-    const char hex[] = "0123456789abcdef";
-    bool started = false;
-    for (int shift = static_cast<int>(sizeof(uintptr_t) * 8) - 4; shift >= 0; shift -= 4) {
-        const unsigned nib = static_cast<unsigned>((val >> shift) & 0xFu);
-        if (nib != 0 || started || shift == 0) {
-            started = true;
-            buf[idx++] = hex[nib];
-        }
-    }
     buf[idx++] = '\n';
 
     const int fd = open("/data/pscordia/pscordia_ui.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
@@ -65,8 +47,8 @@ void writeCrashLog(int sig, void* addr) {
     }
 }
 
-void crashSignalHandler(int sig, siginfo_t* info, void* /*ucontext*/) {
-    writeCrashLog(sig, info ? info->si_addr : nullptr);
+void crashSignalHandler(int sig) {
+    writeCrashLog(sig);
     std::signal(sig, SIG_DFL);
     std::raise(sig);
 }
@@ -77,16 +59,11 @@ int main(int /*argc*/, char* /*argv*/[]) {
     using namespace pscordia;
 
     std::signal(SIGPIPE, SIG_IGN);
-
-    struct sigaction sa {};
-    sa.sa_sigaction = &crashSignalHandler;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_SIGINFO;
-    sigaction(SIGSEGV, &sa, nullptr);
-    sigaction(SIGABRT, &sa, nullptr);
-    sigaction(SIGBUS, &sa, nullptr);
-    sigaction(SIGILL, &sa, nullptr);
-    sigaction(SIGFPE, &sa, nullptr);
+    std::signal(SIGSEGV, &crashSignalHandler);
+    std::signal(SIGABRT, &crashSignalHandler);
+    std::signal(SIGBUS, &crashSignalHandler);
+    std::signal(SIGILL, &crashSignalHandler);
+    std::signal(SIGFPE, &crashSignalHandler);
 
     ensureDataDirectory(kDefaultDataDir);
     Logger::instance().setFilePath(kDefaultUiLogPath, true);
