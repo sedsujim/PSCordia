@@ -97,7 +97,74 @@ struct TitleIdFallbackEntry {
 constexpr TitleIdFallbackEntry kTitleIdFallbacks[] = {
     {"CUSA28863", "ELDEN RING"},
     {"CUSA18723", "ELDEN RING"},
+    {"CUSA18581", "ELDEN RING"},
+    {"CUSA00900", "Bloodborne"},
+    {"CUSA00207", "Bloodborne"},
+    {"CUSA03173", "Bloodborne"},
+    {"CUSA03388", "DARK SOULS III"},
+    {"CUSA03365", "DARK SOULS III"},
+    {"CUSA01760", "DARK SOULS II"},
+    {"CUSA01589", "DARK SOULS II"},
+    {"CUSA12047", "Sekiro"},
+    {"CUSA13801", "Sekiro"},
+    {"CUSA00419", "Grand Theft Auto V"},
+    {"CUSA00411", "Grand Theft Auto V"},
+    {"CUSA03041", "Red Dead Redemption 2"},
+    {"CUSA08519", "Red Dead Redemption 2"},
+    {"CUSA13632", "Hollow Knight"},
+    {"CUSA13285", "Hollow Knight"},
+    {"CUSA05929", "Little Nightmares"},
+    {"CUSA05952", "Little Nightmares"},
+    {"CUSA12779", "Little Nightmares II"},
+    {"CUSA19112", "Little Nightmares II"},
+    {"CUSA07408", "God of War"},
+    {"CUSA07410", "God of War"},
+    {"CUSA34384", "God of War Ragnarok"},
+    {"CUSA34386", "God of War Ragnarok"},
+    {"CUSA00527", "Witcher 3"},
+    {"CUSA01439", "Witcher 3"},
+    {"CUSA05725", "Witcher 3"},
+    {"CUSA16596", "Cyberpunk 2077"},
+    {"CUSA16579", "Cyberpunk 2077"},
+    {"CUSA03962", "Resident Evil 7"},
+    {"CUSA03842", "Resident Evil 7"},
+    {"CUSA17416", "Persona 5 Royal"},
+    {"CUSA17419", "Persona 5 Royal"},
+    {"CUSA07713", "Monster Hunter World"},
+    {"CUSA07708", "Monster Hunter World"},
+    {"CUSA00744", "Minecraft"},
+    {"CUSA00265", "Minecraft"},
+    {"CUSA07022", "Fortnite"},
+    {"CUSA07669", "Fortnite"},
+    {"CUSA01163", "Rocket League"},
+    {"CUSA01433", "Rocket League"},
+    {"CUSA04193", "Brawlhalla"},
+    {"CUSA20499", "Cuphead"},
+    {"CUSA08801", "UNDERTALE"},
+    {"CUSA06840", "Stardew Valley"},
+    {"CUSA05333", "Skyrim"},
+    {"CUSA05486", "Skyrim"},
+    {"CUSA02557", "Fallout 4"},
+    {"CUSA02961", "Fallout 4"},
+    {"CUSA04551", "NieR:Automata"},
+    {"CUSA04480", "NieR:Automata"},
+    {"CUSA11456", "Ghost of Tsushima"},
+    {"CUSA13323", "Ghost of Tsushima"},
+    {"CUSA00552", "The Last of Us"},
+    {"CUSA00556", "The Last of Us"},
+    {"CUSA07820", "The Last of Us Part II"},
+    {"CUSA10249", "The Last of Us Part II"},
+    {"CUSA02299", "Spider-Man"},
+    {"CUSA11993", "Spider-Man"},
+    {"CUSA08216", "Devil May Cry 5"},
+    {"CUSA08161", "Devil May Cry 5"},
+    {"CUSA07402", "Crash Bandicoot"},
+    {"CUSA07399", "Crash Bandicoot"},
+    {"CUSA19035", "Crash Bandicoot 4"},
+    {"CUSA10425", "Dead Cells"},
+    {"CUSA13529", "Subnautica"},
     {"CUSA00473", "LittleBigPlanet 3"},
+    {"CUSA00063", "LittleBigPlanet 3"},
     {"CUSA00001", "THE PLAYROOM"},
 };
 
@@ -369,43 +436,64 @@ struct DynamicPresenceApi {
         }
         attempted = true;
 
-        if (!getBigApp) {
-            int32_t sysMod = static_cast<int32_t>(
-                sceKernelLoadStartModule("/system/common/lib/libSceSystemService.sprx", 0, nullptr, 0, nullptr, nullptr));
-            if (sysMod < 0) {
-                sysMod = static_cast<int32_t>(
-                    sceKernelLoadStartModule("libSceSystemService.sprx", 0, nullptr, 0, nullptr, nullptr));
-            }
-            if (sysMod >= 0) {
+        int32_t sysMod = static_cast<int32_t>(
+            sceKernelLoadStartModule("/system/common/lib/libSceSystemService.sprx", 0, nullptr, 0, nullptr, nullptr));
+        if (sysMod < 0) {
+            sysMod = static_cast<int32_t>(
+                sceKernelLoadStartModule("libSceSystemService.sprx", 0, nullptr, 0, nullptr, nullptr));
+        }
+
+        if (sysMod >= 0) {
+            if (!getBigApp) {
                 void* p = nullptr;
                 sceKernelDlsym(sysMod, "sceSystemServiceGetAppIdOfBigApp", &p);
+                if (!p) {
+                    sceKernelDlsym(sysMod, "sceLncUtilGetAppIdOfRunningBigApp", &p);
+                }
                 getBigApp = reinterpret_cast<GetBigAppFn>(p);
+            }
+            if (!lncInit) {
+                void* pInit = nullptr;
+                sceKernelDlsym(sysMod, "sceLncUtilInitialize", &pInit);
+                lncInit = reinterpret_cast<LncInitFn>(pInit);
+            }
+            if (!lncGetTitleId) {
+                void* pTitle = nullptr;
+                sceKernelDlsym(sysMod, "sceLncUtilGetAppTitleId", &pTitle);
+                if (!pTitle) {
+                    sceKernelDlsym(sysMod, "sceSystemServiceGetAppTitleId", &pTitle);
+                }
+                lncGetTitleId = reinterpret_cast<LncGetTitleIdFn>(pTitle);
             }
         }
 
         if (!lncGetTitleId) {
-            int32_t lncMod = static_cast<int32_t>(
-                sceKernelLoadStartModule("/system/common/lib/libSceLncUtil.sprx", 0, nullptr, 0, nullptr, nullptr));
-            if (lncMod < 0) {
-                lncMod = static_cast<int32_t>(
-                    sceKernelLoadStartModule("libSceLncUtil.sprx", 0, nullptr, 0, nullptr, nullptr));
+            int32_t coreMod = static_cast<int32_t>(
+                sceKernelLoadStartModule("/system/common/lib/libSceSysCore.sprx", 0, nullptr, 0, nullptr, nullptr));
+            if (coreMod < 0) {
+                coreMod = static_cast<int32_t>(
+                    sceKernelLoadStartModule("libSceSysCore.sprx", 0, nullptr, 0, nullptr, nullptr));
             }
-            if (lncMod >= 0) {
-                void* pInit = nullptr;
-                void* pTitle = nullptr;
-                sceKernelDlsym(lncMod, "sceLncUtilInitialize", &pInit);
-                sceKernelDlsym(lncMod, "sceLncUtilGetAppTitleId", &pTitle);
-                lncInit = reinterpret_cast<LncInitFn>(pInit);
-                lncGetTitleId = reinterpret_cast<LncGetTitleIdFn>(pTitle);
-                if (lncInit && !lncInitialized) {
-                    lncInit();
-                    lncInitialized = true;
+            if (coreMod >= 0) {
+                if (!lncInit) {
+                    void* pInit = nullptr;
+                    sceKernelDlsym(coreMod, "sceLncUtilInitialize", &pInit);
+                    lncInit = reinterpret_cast<LncInitFn>(pInit);
                 }
+                void* pTitle = nullptr;
+                sceKernelDlsym(coreMod, "sceLncUtilGetAppTitleId", &pTitle);
+                lncGetTitleId = reinterpret_cast<LncGetTitleIdFn>(pTitle);
             }
         }
 
+        if (lncInit && !lncInitialized) {
+            lncInit();
+            lncInitialized = true;
+        }
+
         PSC_LOG_INFO("PRESENCE", std::string("Dynamic PS4 game APIs resolved: bigApp=") +
-                                     (getBigApp ? "1" : "0") + " lncTitleId=" +
+                                     (getBigApp ? "1" : "0") + " lncInit=" +
+                                     (lncInit ? "1" : "0") + " lncTitleId=" +
                                      (lncGetTitleId ? "1" : "0"));
     }
 };
@@ -445,20 +533,38 @@ std::string Ps4GameTracker::detectForegroundTitleId() {
 #ifdef __PS4__
     ensureDynamicApis();
     auto& api = presenceApi();
-    if (api.getBigApp && api.lncGetTitleId) {
+    static int32_t lastLoggedAppId = -1;
+
+    if (api.getBigApp) {
         const int32_t appId = api.getBigApp();
-        if (appId > 0) {
+        int32_t titleRc = -1;
+        std::string tid;
+
+        if (appId > 0 && api.lncGetTitleId) {
             char tidBuf[16] {};
-            if (api.lncGetTitleId(appId, tidBuf) >= 0) {
+            titleRc = api.lncGetTitleId(appId, tidBuf);
+            if (titleRc >= 0) {
                 tidBuf[sizeof(tidBuf) - 1] = '\0';
-                std::string tid(tidBuf);
+                tid = tidBuf;
                 while (!tid.empty() && !std::isalnum(static_cast<unsigned char>(tid.back()))) {
                     tid.pop_back();
                 }
-                if (isValidTitleIdFormat(tid) && !isIgnoredTitleId(tid)) {
-                    return tid;
-                }
             }
+        }
+
+        if (appId != lastLoggedAppId) {
+            lastLoggedAppId = appId;
+            char buf[160];
+            std::snprintf(buf, sizeof(buf),
+                          "BigApp changed: appId=0x%08X titleRc=0x%08X tid='%s'",
+                          static_cast<unsigned>(appId),
+                          static_cast<unsigned>(titleRc),
+                          tid.c_str());
+            PSC_LOG_INFO("PRESENCE", buf);
+        }
+
+        if (isValidTitleIdFormat(tid)) {
+            return tid;
         }
     }
 
