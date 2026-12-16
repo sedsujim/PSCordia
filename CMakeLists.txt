@@ -81,6 +81,7 @@ if(PS4)
         opus
         sodium
         avcodec
+        swresample
         swscale
         avutil
         z
