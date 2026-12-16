@@ -7,6 +7,9 @@
 #include <cstring>
 #include <mutex>
 #include <sodium.h>
+#if PSCORDIA_ENABLE_DAVE
+#include <openssl/rand.h>
+#endif
 
 #ifdef __PS4__
 #include <orbis/Sysmodule.h>
@@ -140,6 +143,14 @@ void initPs4Crypto() {
         } else {
             PSC_LOG_INFO("CRYPTO", "libsodium + PS4 entropy initialized");
         }
+#if PSCORDIA_ENABLE_DAVE
+        uint8_t osslSeed[64]{};
+        fillRandomBytes(osslSeed, sizeof(osslSeed));
+        RAND_add(osslSeed, sizeof(osslSeed), 64.0);
+        uint8_t osslProbe[16]{};
+        const int osslOk = RAND_bytes(osslProbe, sizeof(osslProbe));
+        PSC_LOG_INFO("CRYPTO", "OpenSSL RAND_bytes probe rc=" + std::to_string(osslOk));
+#endif
     });
 }
 

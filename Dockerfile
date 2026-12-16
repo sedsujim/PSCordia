@@ -74,13 +74,16 @@ RUN cd /tmp && \
     tar -xzf openssl.tar.gz && \
     cd openssl-3.3.2 && \
     bash -c 'source /opt/pacbrew/ps4/openorbis/ps4vars.sh && \
+      if [ ! -f "${OPENORBIS}/include/sys/sysctl.h" ]; then \
+        sed -i "s/# include <sys\/sysctl.h>//g" providers/implementations/rands/seeding/rand_unix.c; \
+      fi && \
       CC="${OPENORBIS}/bin/clang" \
       AR="${OPENORBIS}/bin/llvm-ar" \
       RANLIB="${OPENORBIS}/bin/llvm-ranlib" \
       ./Configure BSD-x86_64 \
         --prefix="${OPENORBIS}/usr" \
         --openssldir="${OPENORBIS}/usr/ssl" \
-        no-shared no-asm no-apps no-tests no-docs \
+        no-shared no-asm no-apps no-tests no-docs no-makedepend \
         no-engine no-dso no-ui-console no-async no-afalgeng no-uplink \
         -DOPENSSL_NO_SECURE_MEMORY \
         --target=x86_64-pc-freebsd12-elf \
@@ -96,14 +99,16 @@ RUN cd /tmp && \
     git clone --depth 1 --branch v1.0.1 https://github.com/cisco/mlspp.git || \
     git clone --depth 1 https://github.com/cisco/mlspp.git && \
     cd mlspp && \
+    find . -name CMakeLists.txt -exec sed -i 's/-Werror//g' {} + && \
     bash -c 'source /opt/pacbrew/ps4/openorbis/ps4vars.sh && \
       openorbis-cmake -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_PREFIX_PATH="${OPENORBIS}/usr" \
         -DCMAKE_INSTALL_PREFIX="${OPENORBIS}/usr" \
         -DOPENSSL_ROOT_DIR="${OPENORBIS}/usr" \
+        -DOPENSSL_USE_STATIC_LIBS=ON \
         -DOPENSSL_INCLUDE_DIR="${OPENORBIS}/usr/include" \
         -DOPENSSL_CRYPTO_LIBRARY="${OPENORBIS}/usr/lib/libcrypto.a" \
-        -DMLS_CXX_NAMESPACE=mlspp \
         -DDISABLE_GREASE=ON \
         -DTESTING=OFF \
         -DBUILD_SHARED_LIBS=OFF && \
@@ -115,11 +120,14 @@ RUN cd /tmp && \
 RUN cd /tmp && \
     git clone --depth 1 https://github.com/discord/libdave.git && \
     cd libdave/cpp && \
+    sed -i 's/-Werror//g' CMakeLists.txt && \
     bash -c 'source /opt/pacbrew/ps4/openorbis/ps4vars.sh && \
       openorbis-cmake -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_PREFIX_PATH="${OPENORBIS}/usr" \
         -DCMAKE_INSTALL_PREFIX="${OPENORBIS}/usr" \
         -DOPENSSL_ROOT_DIR="${OPENORBIS}/usr" \
+        -DOPENSSL_USE_STATIC_LIBS=ON \
         -DOPENSSL_INCLUDE_DIR="${OPENORBIS}/usr/include" \
         -DOPENSSL_CRYPTO_LIBRARY="${OPENORBIS}/usr/lib/libcrypto.a" \
         -DBUILD_SHARED_LIBS=OFF \

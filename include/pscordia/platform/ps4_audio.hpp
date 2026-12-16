@@ -51,6 +51,8 @@ private:
     int32_t userId_ = 0;
     int32_t inHandle_ = -1;
     int32_t outHandle_ = -1;
+    uint32_t inSampleRate_ = 16000;
+    int16_t prevMicSample_ = 0;
     float inputGain_ = 1.0f;
     float outputVolume_ = 1.0f;
 

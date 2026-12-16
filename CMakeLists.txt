@@ -83,9 +83,14 @@ if(PS4)
     target_link_options(pscordia_runtime INTERFACE "--wrap=sysconf")
 
     if(PSCORDIA_ENABLE_DAVE)
+        list(PREPEND CMAKE_PREFIX_PATH "${OPENORBIS_DIR}/usr")
+        set(OPENSSL_ROOT_DIR "${OPENORBIS_DIR}/usr")
+        set(OPENSSL_USE_STATIC_LIBS TRUE)
+        set(OPENSSL_INCLUDE_DIR "${OPENORBIS_DIR}/usr/include")
+        set(OPENSSL_CRYPTO_LIBRARY "${OPENORBIS_DIR}/usr/lib/libcrypto.a")
         find_package(OpenSSL REQUIRED)
         find_package(MLSPP REQUIRED)
-        target_compile_definitions(pscordia_runtime PUBLIC PSCORDIA_ENABLE_DAVE=1)
+        target_compile_definitions(pscordia_runtime PUBLIC PSCORDIA_ENABLE_DAVE=1 DAVE_STATIC)
         target_link_libraries(pscordia_runtime PUBLIC
             dave
             MLSPP::mlspp

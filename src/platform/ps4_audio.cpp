@@ -33,6 +33,7 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
     inputGain_ = cfg.inputGain;
     outputVolume_ = cfg.outputVolume;
     muted_.store(cfg.startMuted, std::memory_order_relaxed);
+    prevMicSample_ = 0;
     micRing_->clear();
     playbackRing_->clear();
 
@@ -79,10 +80,18 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
     }
 
     sceAudioInInit();
-    inHandle_ = sceAudioInOpen(userId_, PS4_AUDIO_IN_PORT_TYPE_VOICE, 0, kHwGrainSamples, kSampleRate, 0);
+    inSampleRate_ = 16000;
+    inHandle_ = sceAudioInOpen(userId_, PS4_AUDIO_IN_PORT_TYPE_VOICE, 0, kHwGrainSamples, 16000, 0);
+    if (inHandle_ < 0) {
+        inSampleRate_ = kSampleRate;
+        inHandle_ = sceAudioInOpen(userId_, 1u /* GENERAL */, 0, kHwGrainSamples, kSampleRate, 0);
+    }
     if (inHandle_ >= 0) {
         micOpen_.store(true);
-        PSC_LOG_INFO("AUD", "libSceAudioIn opened (48kHz mic)");
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "libSceAudioIn opened (%uHz mono, handle=%d)",
+                      static_cast<unsigned>(inSampleRate_), inHandle_);
+        PSC_LOG_INFO("AUD", buf);
     } else {
         char buf[64];
         std::snprintf(buf, sizeof(buf), "sceAudioInOpen failed: 0x%08X", static_cast<unsigned>(inHandle_));
@@ -181,7 +190,21 @@ void Ps4Audio::captureLoop() {
             micRms_.store(rms, std::memory_order_relaxed);
         }
 
-        micRing_->push(grain, kHwGrainSamples);
+        if (inSampleRate_ == 16000) {
+            int16_t up48k[kHwGrainSamples * 3];
+            int32_t prev = prevMicSample_;
+            for (int i = 0; i < kHwGrainSamples; ++i) {
+                const int32_t cur = grain[i];
+                up48k[i * 3 + 0] = static_cast<int16_t>((prev * 2 + cur) / 3);
+                up48k[i * 3 + 1] = static_cast<int16_t>((prev + cur * 2) / 3);
+                up48k[i * 3 + 2] = static_cast<int16_t>(cur);
+                prev = cur;
+            }
+            prevMicSample_ = grain[kHwGrainSamples - 1];
+            micRing_->push(up48k, static_cast<size_t>(kHwGrainSamples) * 3u);
+        } else {
+            micRing_->push(grain, kHwGrainSamples);
+        }
     }
 }
 

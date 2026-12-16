@@ -16,6 +16,14 @@ namespace {
 void onDaveMlsFailure(const char* source, const char* reason, void* /*userData*/) {
     PSC_LOG_ERROR("DAVE", std::string(source ? source : "mls") + ": " + (reason ? reason : "unknown"));
 }
+
+void onDaveLogSink(DAVELoggingSeverity severity, const char* file, int line, const char* message) {
+    if (severity == DAVE_LOGGING_SEVERITY_ERROR) {
+        PSC_LOG_ERROR("DAVE", std::string(file ? file : "dave") + ":" + std::to_string(line) + " " + (message ? message : ""));
+    } else if (severity == DAVE_LOGGING_SEVERITY_WARNING) {
+        PSC_LOG_WARN("DAVE", std::string(file ? file : "dave") + ":" + std::to_string(line) + " " + (message ? message : ""));
+    }
+}
 #endif
 
 }  // namespace
@@ -44,16 +52,23 @@ bool DaveSession::init(uint16_t protocolVersion,
                        uint64_t channelId,
                        const std::string& selfUserId,
                        uint32_t selfSsrc) {
+    const std::vector<std::string> prevUsers = recognizedUsers_;
     shutdown();
     protocolVersion_ = protocolVersion;
     selfUserId_ = selfUserId;
     selfSsrc_ = selfSsrc;
+    recognizedUsers_ = prevUsers;
+    if (!selfUserId_.empty() &&
+        std::find(recognizedUsers_.begin(), recognizedUsers_.end(), selfUserId_) == recognizedUsers_.end()) {
+        recognizedUsers_.push_back(selfUserId_);
+    }
 
 #if PSCORDIA_ENABLE_DAVE
     if (protocolVersion == 0) {
         return false;
     }
 
+    daveSetLogSinkCallback(&onDaveLogSink);
     DAVESessionHandle sess = daveSessionCreate(nullptr, nullptr, &onDaveMlsFailure, this);
     if (!sess) {
         PSC_LOG_ERROR("DAVE", "daveSessionCreate failed");
@@ -61,6 +76,11 @@ bool DaveSession::init(uint16_t protocolVersion,
     }
     session_ = sess;
     daveSessionInit(sess, protocolVersion, channelId, selfUserId_.c_str());
+    for (const auto& uid : recognizedUsers_) {
+        if (!uid.empty()) {
+            daveSessionAddRecognizedUser(sess, uid.c_str());
+        }
+    }
 
     DAVEEncryptorHandle enc = daveEncryptorCreate();
     if (!enc) {
