@@ -26,6 +26,7 @@ struct DynamicAudioApi {
     using AudioOutSetVolFn = int32_t (*)(int32_t, int32_t, int32_t*);
     using AudioOutOutputFn = int32_t (*)(int32_t, const void*);
     using AudioOutCloseFn = int32_t (*)(int32_t);
+    using AudioOutGetPortStateFn = int32_t (*)(int32_t, void*);
 
     using AudioInInitFn = int32_t (*)(void);
     using AudioInOpenFn = int32_t (*)(int32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
@@ -37,6 +38,7 @@ struct DynamicAudioApi {
     AudioOutSetVolFn outSetVolume = nullptr;
     AudioOutOutputFn outOutput = nullptr;
     AudioOutCloseFn outClose = nullptr;
+    AudioOutGetPortStateFn outGetPortState = nullptr;
 
     AudioInInitFn inInit = nullptr;
     AudioInOpenFn inOpen = nullptr;
@@ -65,6 +67,7 @@ struct DynamicAudioApi {
                 outSetVolume = reinterpret_cast<AudioOutSetVolFn>(resolveOut("sceAudioOutSetVolume"));
                 outOutput = reinterpret_cast<AudioOutOutputFn>(resolveOut("sceAudioOutOutput"));
                 outClose = reinterpret_cast<AudioOutCloseFn>(resolveOut("sceAudioOutClose"));
+                outGetPortState = reinterpret_cast<AudioOutGetPortStateFn>(resolveOut("sceAudioOutGetPortState"));
                 loadedOut = (outInit && outOpen && outSetVolume && outOutput && outClose);
                 PSC_LOG_INFO("AUD", std::string("libSceAudioOut.sprx mod=") + std::to_string(outMod) +
                              " resolved=" + (loadedOut ? "1" : "0"));
@@ -145,17 +148,88 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
             PSC_LOG_INFO("AUD", buf);
         }
 
-        std::array<int32_t, 3> order {
-            static_cast<int32_t>(cfg.outputPort),
-            static_cast<int32_t>(AudioOutPortPreference::Bgm),
-            static_cast<int32_t>(AudioOutPortPreference::Main)
+        constexpr int32_t kSystemUserId = 0xFF;
+        auto preferredUserForPort = [&](int32_t portType) -> int32_t {
+            if (portType == static_cast<int32_t>(AudioOutPortPreference::Main) ||
+                portType == static_cast<int32_t>(AudioOutPortPreference::Bgm)) {
+                return kSystemUserId;
+            }
+            return userId_;
         };
 
-        for (size_t i = 0; i < order.size(); ++i) {
-            const int32_t portType = order[i];
+        auto tryOpenAudioPort = [&](int32_t targetUserId, int32_t portType) -> bool {
+            const int32_t h = gAudioApi.outOpen(
+                targetUserId,
+                portType,
+                0,
+                kHwGrainSamples,
+                kSampleRate,
+                ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
+            if (h < 0) {
+                char buf[96];
+                std::snprintf(buf, sizeof(buf), "sceAudioOutOpen(user=0x%X port=%d) failed: 0x%08X",
+                              static_cast<unsigned>(targetUserId), portType, static_cast<unsigned>(h));
+                PSC_LOG_WARN("AUD", buf);
+                return false;
+            }
+
+            outHandle_ = h;
+            int32_t vols[8] = { 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768 };
+            const int32_t volRc = gAudioApi.outSetVolume(outHandle_, 0x3, vols);
+            spkOpen_.store(true);
+
+            uint16_t stateOut = 0;
+            uint8_t stateCh = 0;
+            int16_t stateVol = -1;
+            uint64_t stateFlag = 0;
+            int32_t stateRc = -1;
+            if (gAudioApi.outGetPortState) {
+                OrbisAudioOutPostState st {};
+                stateRc = gAudioApi.outGetPortState(outHandle_, &st);
+                if (stateRc >= 0) {
+                    stateOut = st.output;
+                    stateCh = st.channel;
+                    stateVol = st.volume;
+                    stateFlag = st.flag;
+                }
+            }
+
+            char buf[192];
+            std::snprintf(
+                buf,
+                sizeof(buf),
+                "libSceAudioOut opened (handle=%d user=0x%X port_type=%d volRc=0x%X stateRc=0x%X state_out=%u state_ch=%u state_vol=%d state_flag=0x%llX)",
+                outHandle_,
+                static_cast<unsigned>(targetUserId),
+                portType,
+                static_cast<unsigned>(volRc),
+                static_cast<unsigned>(stateRc),
+                static_cast<unsigned>(stateOut),
+                static_cast<unsigned>(stateCh),
+                static_cast<int>(stateVol),
+                static_cast<unsigned long long>(stateFlag));
+            PSC_LOG_INFO("AUD", buf);
+            return true;
+        };
+
+        struct PortCandidate {
+            int32_t userId;
+            int32_t portType;
+        };
+        const int32_t cfgPort = static_cast<int32_t>(cfg.outputPort);
+        const std::array<PortCandidate, 5> candidates {{
+            { preferredUserForPort(cfgPort), cfgPort },
+            { userId_, static_cast<int32_t>(AudioOutPortPreference::Voice) },
+            { userId_, static_cast<int32_t>(AudioOutPortPreference::Personal) },
+            { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Main) },
+            { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Bgm) }
+        }};
+
+        for (size_t i = 0; i < candidates.size(); ++i) {
             bool duplicate = false;
             for (size_t j = 0; j < i; ++j) {
-                if (order[j] == portType) {
+                if (candidates[j].userId == candidates[i].userId &&
+                    candidates[j].portType == candidates[i].portType) {
                     duplicate = true;
                     break;
                 }
@@ -163,58 +237,8 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
             if (duplicate) {
                 continue;
             }
-
-            const int32_t h = gAudioApi.outOpen(
-                userId_,
-                portType,
-                0,
-                kHwGrainSamples,
-                kSampleRate,
-                ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
-            if (h >= 0) {
-                outHandle_ = h;
-                int32_t vols[8] = { 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768 };
-                gAudioApi.outSetVolume(outHandle_, 0x3, vols);
-                spkOpen_.store(true);
-                char buf[96];
-                std::snprintf(buf, sizeof(buf), "libSceAudioOut opened (user=0x%X port_type=%d, 48kHz stereo)",
-                              static_cast<unsigned>(userId_), portType);
-                PSC_LOG_INFO("AUD", buf);
+            if (tryOpenAudioPort(candidates[i].userId, candidates[i].portType)) {
                 break;
-            } else {
-                char buf[96];
-                std::snprintf(buf, sizeof(buf), "sceAudioOutOpen(user=0x%X port=%d) failed: 0x%08X",
-                              static_cast<unsigned>(userId_), portType, static_cast<unsigned>(h));
-                PSC_LOG_WARN("AUD", buf);
-            }
-        }
-
-        if (outHandle_ < 0) {
-            constexpr int32_t kSystemUserId = 0xFF;
-            for (int32_t sysPort : { static_cast<int32_t>(AudioOutPortPreference::Bgm),
-                                     static_cast<int32_t>(AudioOutPortPreference::Voice) }) {
-                const int32_t h = gAudioApi.outOpen(
-                    kSystemUserId,
-                    sysPort,
-                    0,
-                    kHwGrainSamples,
-                    kSampleRate,
-                    ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
-                if (h >= 0) {
-                    outHandle_ = h;
-                    int32_t vols[8] = { 32768, 32768, 32768, 32768, 32768, 32768, 32768, 32768 };
-                    gAudioApi.outSetVolume(outHandle_, 0x3, vols);
-                    spkOpen_.store(true);
-                    char buf[96];
-                    std::snprintf(buf, sizeof(buf), "libSceAudioOut opened (user=0xFF port_type=%d)", sysPort);
-                    PSC_LOG_INFO("AUD", buf);
-                    break;
-                } else {
-                    char buf[96];
-                    std::snprintf(buf, sizeof(buf), "sceAudioOutOpen(user=0xFF port=%d) failed: 0x%08X",
-                                  sysPort, static_cast<unsigned>(h));
-                    PSC_LOG_WARN("AUD", buf);
-                }
             }
         }
 
@@ -251,9 +275,13 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
 #endif
 
     running_.store(true);
-    captureThread_.start([this]() { captureLoop(); }, 256u * 1024u);
-    playbackThread_.start([this]() { playbackLoop(); }, 256u * 1024u);
-    return true;
+    const bool capStarted = captureThread_.start([this]() { captureLoop(); }, 256u * 1024u);
+    const bool pbStarted = playbackThread_.start([this]() { playbackLoop(); }, 256u * 1024u);
+    char threadBuf[96];
+    std::snprintf(threadBuf, sizeof(threadBuf), "Audio threads started: capture=%d playback=%d",
+                  capStarted ? 1 : 0, pbStarted ? 1 : 0);
+    PSC_LOG_INFO("AUD", threadBuf);
+    return capStarted || pbStarted;
 }
 
 void Ps4Audio::shutdown() {
@@ -379,6 +407,18 @@ void Ps4Audio::playbackLoop() {
     int16_t grainStereo[kHwGrainSamples * 2] {};
     int16_t streamStereo[kHwGrainSamples * 2] {};
 
+    uint64_t voiceGrains = 0;
+    uint64_t emptyGrains = 0;
+    int32_t lastOutRc = 0;
+    uint32_t consecutiveOutErrs = 0;
+    int32_t periodMaxPeak = 0;
+
+    {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "playbackLoop entered (outHandle=%d)", outHandle_);
+        PSC_LOG_INFO("AUD", buf);
+    }
+
     while (running_.load(std::memory_order_relaxed)) {
         constexpr size_t stereoCount = static_cast<size_t>(kHwGrainSamples) * 2;
         constexpr size_t kMaxPlayBacklog = static_cast<size_t>(kOpusFrameSamples) * 2u * 7u;
@@ -445,8 +485,66 @@ void Ps4Audio::playbackLoop() {
         }
 
 #ifdef __PS4__
+        int32_t grainPeak = 0;
+        for (size_t i = 0; i < kHwGrainSamples * 2; ++i) {
+            const int32_t s = grainStereo[i];
+            const int32_t a = s < 0 ? -s : s;
+            if (a > grainPeak) {
+                grainPeak = a;
+            }
+        }
+        if (grainPeak > periodMaxPeak) {
+            periodMaxPeak = grainPeak;
+        }
+        if (grainPeak > 0) {
+            ++voiceGrains;
+        } else {
+            ++emptyGrains;
+        }
+
         if (outHandle_ >= 0 && gAudioApi.outOutput) {
-            gAudioApi.outOutput(outHandle_, grainStereo);
+            const int32_t outRc = gAudioApi.outOutput(outHandle_, grainStereo);
+            if (outRc < 0) {
+                ++consecutiveOutErrs;
+            } else {
+                consecutiveOutErrs = 0;
+            }
+
+            const bool firstNonZero = (grainPeak > 0 && voiceGrains == 1);
+            const bool periodic = (voiceGrains > 0 && (voiceGrains % 1000ULL) == 0ULL && grainPeak > 0);
+            const bool newErr = (outRc < 0 && outRc != lastOutRc);
+            if (firstNonZero || periodic || newErr) {
+                uint16_t stateOut = 0;
+                int16_t stateVol = -1;
+                uint64_t stateFlag = 0;
+                if (gAudioApi.outGetPortState) {
+                    OrbisAudioOutPostState st {};
+                    if (gAudioApi.outGetPortState(outHandle_, &st) >= 0) {
+                        stateOut = st.output;
+                        stateVol = st.volume;
+                        stateFlag = st.flag;
+                    }
+                }
+                char buf[224];
+                std::snprintf(
+                    buf,
+                    sizeof(buf),
+                    "playback stats: handle=%d voice=%llu empty=%llu peak=%d outRc=0x%08X state_out=%u state_vol=%d state_flag=0x%llX",
+                    outHandle_,
+                    static_cast<unsigned long long>(voiceGrains),
+                    static_cast<unsigned long long>(emptyGrains),
+                    periodMaxPeak,
+                    static_cast<unsigned>(outRc),
+                    static_cast<unsigned>(stateOut),
+                    static_cast<int>(stateVol),
+                    static_cast<unsigned long long>(stateFlag));
+                PSC_LOG_INFO("AUD", buf);
+                periodMaxPeak = 0;
+            }
+            lastOutRc = outRc;
+            if (outRc < 0 && consecutiveOutErrs >= 10u) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
         } else {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }

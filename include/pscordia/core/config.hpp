@@ -13,7 +13,8 @@ enum class AccountType {
 enum class AudioOutPortPreference : int32_t {
     Main = 0,
     Bgm = 1,
-    Voice = 2
+    Voice = 2,
+    Personal = 3
 };
 
 struct AudioConfig {

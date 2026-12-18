@@ -21,6 +21,9 @@ AudioOutPortPreference parseOutputPort(const std::string& s) {
     if (s == "main" || s == "MAIN") {
         return AudioOutPortPreference::Main;
     }
+    if (s == "personal" || s == "PERSONAL") {
+        return AudioOutPortPreference::Personal;
+    }
     return AudioOutPortPreference::Voice;
 }
 
