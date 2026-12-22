@@ -1,0 +1,2177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PSCordia — Native Discord Client for PS4 (.pkg + Background Voice Daemon)</title>
+  <meta name="description" content="PSCordia is a native C/C++17 Discord client (.pkg) for jailbroken PlayStation 4 (GoldHEN). Background DAVE E2EE voice calls while gaming, 1080p Voice Stage Grid, 720p30 Watch Stream, and Universal PS4 Game Rich Presence. Cliente nativo de Discord para PS4 PKG." />
+  <meta name="keywords" content="PSCordia, PS4 Discord client, Discord nativo PS4 PKG, PS4 homebrew Discord, GoldHEN Discord voice chat, PS4 Rich Presence, OpenOrbis, PacBrew, DAVE E2EE PS4, PS4 background daemon" />
+  <meta name="robots" content="index, follow" />
+  <meta name="theme-color" content="#0b0d12" />
+  <link rel="canonical" href="https://sedsujim.github.io/PSCordia/" />
+  <link rel="icon" type="image/png" href="icon0.png" />
+
+  <!-- Google Search Console verification: uncomment and paste your verification token -->
+  <!-- <meta name="google-site-verification" content="YOUR_VERIFICATION_CODE" /> -->
+
+  <!-- Open Graph / Social -->
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://sedsujim.github.io/PSCordia/" />
+  <meta property="og:title" content="PSCordia — Native Discord Client for PS4 (PKG + Background Voice)" />
+  <meta property="og:description" content="Open-source C/C++17 Discord client for jailbroken PS4 (GoldHEN): background DAVE E2EE voice calls while gaming, 1080p Voice Stage Grid, 720p30 Watch Stream, and Universal Rich Presence." />
+  <meta property="og:image" content="https://sedsujim.github.io/PSCordia/icon0.png" />
+
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="PSCordia — Native Discord Client for PS4 (.pkg)" />
+  <meta name="twitter:description" content="Native C/C++17 Discord client for jailbroken PS4 (GoldHEN) with background voice while gaming, 720p30 Watch Stream, and Universal Rich Presence." />
+  <meta name="twitter:image" content="https://sedsujim.github.io/PSCordia/icon0.png" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "PSCordia",
+    "applicationCategory": "CommunicationApplication",
+    "operatingSystem": "PlayStation 4 (Orbis OS / GoldHEN)",
+    "softwareVersion": "1.0.0",
+    "license": "https://github.com/sedsujim/PSCordia/blob/main/LICENSE",
+    "url": "https://sedsujim.github.io/PSCordia/",
+    "downloadUrl": "https://github.com/sedsujim/PSCordia/releases/tag/v1.0.0",
+    "codeRepository": "https://github.com/sedsujim/PSCordia",
+    "description": "Native C/C++17 Discord client for jailbroken PlayStation 4 (GoldHEN) featuring a background gdd system daemon for DAVE E2EE voice calls while gaming, 1080p SDL2 Voice Stage Grid, 720p30 Watch Stream, and Universal PS4 Game Rich Presence.",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #090b10;
+      --bg-elev: #10141e;
+      --surface: #141926;
+      --surface-2: #1b2233;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f3f6fc;
+      --text-dim: #9aa5bc;
+      --text-muted: #6c7790;
+      --accent: #5865f2;
+      --accent-2: #7984ff;
+      --ps-blue: #0070d1;
+      --green: #23a55a;
+      --red: #f23f43;
+      --amber: #f0b232;
+      --radius: 14px;
+      --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    /* Ambient background glow + subtle dot grid */
+    .bg-mesh {
+      position: fixed;
+      inset: -10%;
+      z-index: -1;
+      pointer-events: none;
+      background:
+        radial-gradient(55% 42% at 50% 0%, rgba(88, 101, 242, 0.26) 0%, rgba(88, 101, 242, 0) 70%),
+        radial-gradient(38% 34% at 86% 14%, rgba(0, 112, 209, 0.2) 0%, rgba(0, 112, 209, 0) 70%),
+        radial-gradient(34% 30% at 14% 72%, rgba(88, 101, 242, 0.1) 0%, rgba(88, 101, 242, 0) 70%),
+        radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 100% 100%, 28px 28px;
+      animation: meshDrift 18s ease-in-out infinite alternate;
+    }
+
+    /* Top scroll progress bar */
+    .scroll-progress {
+      position: fixed;
+      top: 0;
+      left: 0;
+      height: 2px;
+      width: 0%;
+      z-index: 100;
+      background: linear-gradient(90deg, var(--ps-blue), var(--accent), #8f9bff);
+      box-shadow: 0 0 10px rgba(88, 101, 242, 0.8);
+      transition: width 0.08s linear;
+    }
+
+    @keyframes meshDrift {
+      0%   { transform: translate3d(0, 0, 0) scale(1); }
+      50%  { transform: translate3d(-1.5%, 1.2%, 0) scale(1.03); }
+      100% { transform: translate3d(1.5%, -1%, 0) scale(1.01); }
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); box-shadow: 0 0 8px var(--green); }
+      50%      { opacity: 0.55; transform: scale(0.82); box-shadow: 0 0 16px var(--green); }
+    }
+    @keyframes liveBlink {
+      0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(242, 63, 67, 0.65); }
+      50%      { opacity: 0.82; box-shadow: 0 0 0 6px rgba(242, 63, 67, 0); }
+    }
+    @keyframes speakRing {
+      0%, 100% { box-shadow: 0 0 0 3px rgba(35, 165, 90, 0.28), 0 0 14px rgba(35, 165, 90, 0.25); }
+      50%      { box-shadow: 0 0 0 6px rgba(35, 165, 90, 0.08), 0 0 22px rgba(35, 165, 90, 0.4); }
+    }
+    @keyframes meterWaveA {
+      0%   { width: 22%; }
+      20%  { width: 74%; }
+      45%  { width: 42%; }
+      68%  { width: 88%; }
+      85%  { width: 55%; }
+      100% { width: 28%; }
+    }
+    @keyframes meterWaveB {
+      0%   { width: 58%; }
+      25%  { width: 30%; }
+      52%  { width: 82%; }
+      75%  { width: 46%; }
+      100% { width: 64%; }
+    }
+    @keyframes packetRight {
+      0%   { left: 6%; opacity: 0; }
+      15%  { opacity: 1; }
+      85%  { opacity: 1; }
+      100% { left: 90%; opacity: 0; }
+    }
+    @keyframes packetLeft {
+      0%   { left: 90%; opacity: 0; }
+      15%  { opacity: 1; }
+      85%  { opacity: 1; }
+      100% { left: 6%; opacity: 0; }
+    }
+    @keyframes tabFadeIn {
+      from { opacity: 0; transform: translateY(8px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes heroFadeUp {
+      from { opacity: 0; transform: translateY(18px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Scroll reveal */
+    .reveal {
+      opacity: 0;
+      transform: translateY(22px) scale(0.985);
+      transition: opacity 0.6s cubic-bezier(0.22, 1, 0.36, 1), transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+      transition-delay: var(--d, 0ms);
+    }
+    .reveal.in {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+
+    .hero .pill       { animation: heroFadeUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.04s both; }
+    .hero h1          { animation: heroFadeUp 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.12s both; }
+    .hero p.lead      { animation: heroFadeUp 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.2s both; }
+    .hero .hero-cta   { animation: heroFadeUp 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.28s both; }
+    .hero .stage-preview { animation: heroFadeUp 0.75s cubic-bezier(0.22, 1, 0.36, 1) 0.36s both; }
+
+    a { color: inherit; text-decoration: none; }
+
+    /* Sticky Navbar */
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      background: rgba(9, 11, 16, 0.78);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px;
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.02em;
+    }
+    .brand img {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+    }
+    .brand-tag {
+      font-size: 0.72rem;
+      font-family: var(--mono);
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(88, 101, 242, 0.16);
+      color: #b7bfff;
+      border: 1px solid rgba(88, 101, 242, 0.35);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      color: var(--text-dim);
+      font-size: 0.9rem;
+      font-weight: 500;
+    }
+    .nav-links a {
+      position: relative;
+      transition: color 0.18s;
+    }
+    .nav-links a:hover, .nav-links a.active { color: var(--text); }
+    .nav-links a.active::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -6px;
+      height: 2px;
+      border-radius: 99px;
+      background: var(--accent);
+    }
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .lang-switch {
+      display: inline-flex;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+    }
+    .lang-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text-dim);
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .lang-btn.active {
+      background: var(--surface-2);
+      color: var(--text);
+    }
+    .icon-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 0.85rem;
+      font-weight: 600;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .icon-link:hover {
+      border-color: var(--border-strong);
+      background: var(--surface-2);
+    }
+
+    /* Container */
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 76px 0 48px;
+      text-align: center;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(88, 101, 242, 0.35);
+      background: rgba(88, 101, 242, 0.1);
+      color: #c5cbff;
+      font-size: 0.82rem;
+      font-weight: 500;
+      margin-bottom: 22px;
+    }
+    .pill-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 10px var(--green);
+      animation: pulseDot 2.2s ease-in-out infinite;
+    }
+    .hero h1 {
+      margin: 0 auto 18px;
+      max-width: 820px;
+      font-size: clamp(2.25rem, 5vw, 3.65rem);
+      line-height: 1.08;
+      letter-spacing: -0.035em;
+      font-weight: 800;
+      background: linear-gradient(180deg, #ffffff 30%, #aeb9d4 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .hero p.lead {
+      margin: 0 auto 30px;
+      max-width: 670px;
+      color: var(--text-dim);
+      font-size: 1.08rem;
+    }
+    .hero-cta {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+      margin-bottom: 52px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      transition: transform 0.15s, background 0.15s, border-color 0.15s, box-shadow 0.15s;
+      border: 1px solid transparent;
+      cursor: pointer;
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      box-shadow: 0 8px 28px rgba(88, 101, 242, 0.35);
+    }
+    .btn-primary:hover {
+      background: #4b58e6;
+      transform: translateY(-1px);
+    }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+    .btn-secondary:hover {
+      background: var(--surface-2);
+      transform: translateY(-1px);
+    }
+
+    /* Interactive PS4 Stage Grid Preview */
+    .stage-preview {
+      position: relative;
+      max-width: 920px;
+      margin: 0 auto;
+      background: #111520;
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 30px 90px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(88, 101, 242, 0.12);
+      text-align: left;
+    }
+    .status-chip.pad {
+      color: var(--text-dim);
+      border-color: var(--border);
+      transition: color 0.2s, border-color 0.2s, background 0.2s;
+    }
+    .status-chip.pad.connected {
+      color: #84e6ad;
+      border-color: rgba(35, 165, 90, 0.45);
+      background: rgba(35, 165, 90, 0.12);
+    }
+    .peer-card.muted {
+      opacity: 0.58;
+    }
+    .peer-card.muted .peer-avatar {
+      border-color: var(--red) !important;
+      animation: none !important;
+    }
+    .mute-pill {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      font-family: var(--mono);
+      font-size: 0.64rem;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(242, 63, 67, 0.2);
+      border: 1px solid rgba(242, 63, 67, 0.55);
+      color: #ff9a9c;
+      display: none;
+    }
+    .peer-card.muted .mute-pill { display: inline-block; }
+    .stage-body {
+      position: relative;
+      min-height: 292px;
+    }
+    .stage-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      background: rgba(10, 13, 22, 0.94);
+      backdrop-filter: blur(8px);
+      display: none;
+      flex-direction: column;
+      padding: 18px 22px;
+      animation: tabFadeIn 0.2s ease;
+    }
+    .stage-overlay.open { display: flex; }
+    .spotlight-canvas {
+      flex: 1;
+      border-radius: 10px;
+      border: 1px solid rgba(88, 101, 242, 0.35);
+      background:
+        radial-gradient(circle at 30% 40%, rgba(88, 101, 242, 0.28), transparent 55%),
+        radial-gradient(circle at 75% 65%, rgba(0, 112, 209, 0.26), transparent 55%),
+        linear-gradient(135deg, #0d1220, #161d30);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 16px;
+      position: relative;
+      overflow: hidden;
+    }
+    .spotlight-hud {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--mono);
+      font-size: 0.75rem;
+    }
+    .spotlight-center {
+      text-align: center;
+      margin: auto 0;
+    }
+    .spotlight-center strong {
+      display: block;
+      font-size: 1.1rem;
+      margin-bottom: 4px;
+    }
+    .spotlight-center span {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: var(--text-dim);
+    }
+    .log-stream {
+      flex: 1;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      line-height: 1.65;
+      color: #c5d3f0;
+      background: #080a10;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      overflow-y: auto;
+    }
+    .log-stream .ok { color: #79e2a4; }
+    .log-stream .inf { color: #8cb0ff; }
+    .stage-toast {
+      position: absolute;
+      bottom: 52px;
+      right: 16px;
+      z-index: 8;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      padding: 6px 12px;
+      border-radius: 8px;
+      background: rgba(15, 19, 31, 0.94);
+      border: 1px solid rgba(121, 132, 255, 0.5);
+      color: #dbe2ff;
+      opacity: 0;
+      transform: translateY(6px);
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+    }
+    .stage-toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .pad-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .pad-key {
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--text-dim);
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      padding: 3px 7px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s, border-color 0.12s, transform 0.1s;
+    }
+    .pad-key:hover, .pad-key.flash {
+      background: rgba(88, 101, 242, 0.28);
+      border-color: rgba(121, 132, 255, 0.75);
+      color: #fff;
+      transform: scale(0.96);
+    }
+    .meter.muted span {
+      animation: none !important;
+      width: 0% !important;
+    }
+    .ps4-topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      background: #0c0f18;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.8rem;
+    }
+    .ps4-topbar-left, .ps4-topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      color: var(--text-dim);
+    }
+    .status-chip.ok { color: #79e2a4; border-color: rgba(35, 165, 90, 0.35); background: rgba(35, 165, 90, 0.1); }
+    .status-chip.dave { color: #b9c1ff; border-color: rgba(88, 101, 242, 0.4); background: rgba(88, 101, 242, 0.12); }
+    .status-chip.game { color: #8ec8ff; border-color: rgba(0, 112, 209, 0.4); background: rgba(0, 112, 209, 0.14); }
+    .ps4-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      padding: 18px;
+    }
+    .peer-card {
+      background: #171c2b;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      position: relative;
+      cursor: pointer;
+      transition: border-color 0.25s, box-shadow 0.25s, transform 0.2s, background 0.2s;
+    }
+    .peer-card:hover {
+      background: #1c2235;
+      transform: translateY(-2px);
+    }
+    .peer-card.selected {
+      outline: 2px solid rgba(121, 132, 255, 0.65);
+      outline-offset: 1px;
+    }
+    .peer-card.speaking {
+      border-color: rgba(35, 165, 90, 0.85);
+      box-shadow: inset 0 0 0 1px rgba(35, 165, 90, 0.35), 0 0 24px rgba(35, 165, 90, 0.14);
+    }
+    .peer-avatar {
+      width: 52px;
+      height: 52px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 1rem;
+      color: #fff;
+      border: 2px solid transparent;
+      transition: border-color 0.25s, box-shadow 0.25s;
+    }
+    .peer-card.speaking .peer-avatar {
+      border-color: var(--green);
+      animation: speakRing 1.7s ease-in-out infinite;
+    }
+    .peer-name {
+      font-size: 0.86rem;
+      font-weight: 600;
+    }
+    .peer-meta {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      color: var(--text-dim);
+    }
+    .vol-bar {
+      width: 100%;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    .vol-fill {
+      height: 100%;
+      border-radius: 99px;
+      background: var(--accent);
+    }
+    .live-pill {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      font-family: var(--mono);
+      font-size: 0.65rem;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--red);
+      color: #fff;
+      letter-spacing: 0.04em;
+      animation: liveBlink 2.2s ease-in-out infinite;
+    }
+    .ps4-footerbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 18px;
+      background: #0c0f18;
+      border-top: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      color: var(--text-dim);
+    }
+    .meter-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .meter {
+      width: 68px;
+      height: 6px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    .meter span {
+      display: block;
+      height: 100%;
+      background: var(--green);
+      border-radius: 99px;
+      animation: meterWaveA 2.4s ease-in-out infinite;
+    }
+    .meter.rx span {
+      background: var(--accent);
+      animation: meterWaveB 2.1s ease-in-out infinite;
+    }
+
+    /* Metrics strip */
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      margin: 44px 0 72px;
+    }
+    .metric {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      text-align: center;
+    }
+    .metric-val {
+      font-size: 1.55rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      font-family: var(--mono);
+      color: var(--text);
+    }
+    .metric-lbl {
+      font-size: 0.82rem;
+      color: var(--text-dim);
+      margin-top: 4px;
+    }
+
+    /* Section Headers */
+    section.block {
+      padding: 40px 0 64px;
+    }
+    .sec-head {
+      margin-bottom: 30px;
+    }
+    .sec-eyebrow {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--accent-2);
+      font-weight: 600;
+      margin-bottom: 8px;
+    }
+    .sec-title {
+      margin: 0 0 10px;
+      font-size: clamp(1.65rem, 3vw, 2.2rem);
+      letter-spacing: -0.025em;
+      line-height: 1.18;
+    }
+    .sec-desc {
+      margin: 0;
+      color: var(--text-dim);
+      max-width: 680px;
+      font-size: 0.98rem;
+    }
+
+    /* Bento Features */
+    .bento {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+    .fcard {
+      position: relative;
+      overflow: hidden;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+      transition: border-color 0.22s, transform 0.22s, box-shadow 0.22s;
+    }
+    .fcard::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(280px circle at var(--mx, 50%) var(--my, 50%), rgba(88, 101, 242, 0.14), transparent 65%);
+      opacity: 0;
+      transition: opacity 0.25s;
+      pointer-events: none;
+    }
+    .fcard:hover {
+      border-color: rgba(88, 101, 242, 0.48);
+      transform: translateY(-3px);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
+    }
+    .fcard:hover::before { opacity: 1; }
+    .fcard:hover .ficon {
+      transform: scale(1.06);
+      border-color: rgba(121, 132, 255, 0.6);
+      background: rgba(88, 101, 242, 0.22);
+    }
+    .ficon {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      background: rgba(88, 101, 242, 0.14);
+      border: 1px solid rgba(88, 101, 242, 0.3);
+      color: #b4bcff;
+      margin-bottom: 16px;
+      transition: transform 0.22s, border-color 0.22s, background 0.22s;
+    }
+    .fcard h3 {
+      margin: 0 0 8px;
+      font-size: 1.04rem;
+      letter-spacing: -0.01em;
+    }
+    .fcard p {
+      margin: 0;
+      color: var(--text-dim);
+      font-size: 0.9rem;
+    }
+
+    /* Architecture Diagram */
+    .arch-box {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+    }
+    .arch-grid {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 20px;
+      align-items: center;
+    }
+    .proc-card {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .proc-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .proc-id {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(0, 112, 209, 0.18);
+      color: #8cc8ff;
+      border: 1px solid rgba(0, 112, 209, 0.4);
+    }
+    .proc-id.dmn {
+      background: rgba(35, 165, 90, 0.16);
+      color: #84e6ad;
+      border-color: rgba(35, 165, 90, 0.4);
+    }
+    .proc-card h3 {
+      margin: 0 0 8px;
+      font-size: 1.08rem;
+    }
+    .proc-list {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--text-dim);
+      font-size: 0.88rem;
+    }
+    .proc-list li { margin-bottom: 5px; }
+    .ipc-bridge {
+      position: relative;
+      text-align: center;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--text-dim);
+      padding: 14px 16px;
+      border: 1px dashed rgba(88, 101, 242, 0.5);
+      border-radius: 10px;
+      background: rgba(88, 101, 242, 0.06);
+    }
+    .ipc-track {
+      position: relative;
+      height: 16px;
+      margin: 8px 0 4px;
+    }
+    .ipc-line {
+      position: absolute;
+      left: 6%;
+      right: 6%;
+      height: 1px;
+      background: rgba(121, 132, 255, 0.28);
+    }
+    .ipc-line.top { top: 4px; }
+    .ipc-line.bot { top: 12px; }
+    .ipc-dot {
+      position: absolute;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+    }
+    .ipc-dot.tx {
+      top: 1px;
+      background: #8cb0ff;
+      box-shadow: 0 0 8px #5865f2;
+      animation: packetRight 2.2s linear infinite;
+    }
+    .ipc-dot.rx {
+      top: 9px;
+      background: #79e2a4;
+      box-shadow: 0 0 8px #23a55a;
+      animation: packetLeft 2.6s linear infinite;
+    }
+    .ipc-bridge strong {
+      display: block;
+      color: #c2c8ff;
+      margin-bottom: 4px;
+    }
+
+    /* Install Tabs (Spicetify-style) */
+    .install-panel {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 10px 14px 0;
+      background: #0c0f17;
+      border-bottom: 1px solid var(--border);
+    }
+    .tab-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text-dim);
+      font-size: 0.9rem;
+      font-weight: 600;
+      padding: 11px 16px;
+      border-bottom: 2px solid transparent;
+      cursor: pointer;
+      transition: color 0.15s, border-color 0.15s;
+    }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active {
+      color: var(--text);
+      border-bottom-color: var(--accent);
+    }
+    .tab-content {
+      display: none;
+      padding: 26px;
+    }
+    .tab-content.active {
+      display: block;
+      animation: tabFadeIn 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .steps {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .step {
+      display: grid;
+      grid-template-columns: 32px 1fr;
+      gap: 14px;
+      align-items: start;
+    }
+    .step-num {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: rgba(88, 101, 242, 0.15);
+      border: 1px solid rgba(88, 101, 242, 0.35);
+      color: #bfc6ff;
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 0.86rem;
+      display: grid;
+      place-items: center;
+    }
+    .step h4 {
+      margin: 2px 0 6px;
+      font-size: 1rem;
+    }
+    .step p {
+      margin: 0 0 10px;
+      color: var(--text-dim);
+      font-size: 0.91rem;
+    }
+
+    /* Code blocks with Copy button */
+    .code-wrap {
+      position: relative;
+      background: #080a0f;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-top: 8px;
+      overflow: hidden;
+    }
+    .code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 12px;
+      background: rgba(255, 255, 255, 0.03);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      color: var(--text-muted);
+    }
+    .copy-btn {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-dim);
+      font-family: var(--sans);
+      font-size: 0.74rem;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s, border-color 0.15s;
+    }
+    .copy-btn:hover {
+      background: var(--surface-2);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+    .copy-btn.copied {
+      color: #84e6ad;
+      border-color: rgba(35, 165, 90, 0.5);
+    }
+    pre {
+      margin: 0;
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.84rem;
+      line-height: 1.55;
+      color: #dbe5ff;
+    }
+    code.inline {
+      font-family: var(--mono);
+      font-size: 0.84em;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: #d6e2ff;
+    }
+
+    /* Controls Table */
+    .ctrl-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.91rem;
+    }
+    .ctrl-table th, .ctrl-table td {
+      padding: 12px 16px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    .ctrl-table th {
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      font-family: var(--mono);
+    }
+    .ctrl-table tr:last-child td { border-bottom: 0; }
+    .kbd {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      margin-right: 4px;
+    }
+
+    /* Callouts */
+    .callouts {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+    }
+    .callout {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+    }
+    .callout.warn {
+      border-color: rgba(240, 178, 50, 0.35);
+      background: linear-gradient(180deg, rgba(240, 178, 50, 0.06), rgba(16, 20, 30, 0.9));
+    }
+    .callout h3 {
+      margin: 0 0 8px;
+      font-size: 0.98rem;
+    }
+    .callout p {
+      margin: 0;
+      color: var(--text-dim);
+      font-size: 0.89rem;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      margin-top: 40px;
+      padding: 32px 0 48px;
+      color: var(--text-muted);
+      font-size: 0.88rem;
+    }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 20px;
+    }
+    .footer-links a:hover { color: var(--text); }
+
+    /* Responsive */
+    @media (max-width: 900px) {
+      .nav-links { display: none; }
+      .bento { grid-template-columns: repeat(2, 1fr); }
+      .metrics { grid-template-columns: repeat(2, 1fr); }
+      .arch-grid { grid-template-columns: 1fr; }
+      .callouts { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 600px) {
+      .ps4-grid { grid-template-columns: repeat(2, 1fr); }
+      .bento { grid-template-columns: 1fr; }
+      .hero { padding-top: 52px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+      .reveal { opacity: 1; transform: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="scroll-progress" id="scrollProgress" aria-hidden="true"></div>
+  <div class="bg-mesh" aria-hidden="true"></div>
+
+  <!-- Navbar -->
+  <nav class="nav">
+    <div class="nav-inner">
+      <a class="brand" href="#top">
+        <img src="icon0.png" alt="PSCordia logo" width="30" height="30" />
+        <span>PSCordia</span>
+        <span class="brand-tag">v1.0.0</span>
+      </a>
+      <div class="nav-links">
+        <a href="#features" data-en="Features" data-es="Funciones">Features</a>
+        <a href="#architecture" data-en="Architecture" data-es="Arquitectura">Architecture</a>
+        <a href="#install" data-en="Install" data-es="Instalación">Install</a>
+        <a href="#controls" data-en="Controls" data-es="Controles">Controls</a>
+        <a href="https://github.com/sedsujim/PSCordia/blob/main/docs/DESIGN.md" data-en="Design Doc" data-es="Diseño Técnico">Design Doc</a>
+      </div>
+      <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button class="lang-btn active" type="button" data-lang="en">EN</button>
+          <button class="lang-btn" type="button" data-lang="es">ES</button>
+        </div>
+        <a class="icon-link" href="https://github.com/sedsujim/PSCordia" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.92c.58.11.79-.25.79-.56v-2.16c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.04.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.68.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </nav>
+
+  <main id="top" class="wrap">
+    <!-- Hero -->
+    <header class="hero">
+      <div class="pill">
+        <span class="pill-dot"></span>
+        <span data-en="Native C/C++17 · OpenOrbis + PacBrew · GoldHEN PS4" data-es="C/C++17 Nativo · OpenOrbis + PacBrew · PS4 GoldHEN">Native C/C++17 · OpenOrbis + PacBrew · GoldHEN PS4</span>
+      </div>
+
+      <h1 data-en="Native Discord for PS4. Running in the background." data-es="Discord nativo para PS4. Vivo en segundo plano.">
+        Native Discord for PS4. Running in the background.
+      </h1>
+
+      <p class="lead" data-en="Open-source .pkg client and gdd system daemon for jailbroken PlayStation 4. Keep DAVE E2EE voice calls and automatic Rich Presence active while playing retail games, or watch 720p30 streams in 1080p." data-es="Cliente nativo en formato .pkg y daemon de sistema gdd para PlayStation 4 liberada. Mantén llamadas de voz DAVE E2EE y Rich Presence automático mientras juegas, o mira streams a 720p30 en 1080p.">
+        Open-source .pkg client and gdd system daemon for jailbroken PlayStation 4. Keep DAVE E2EE voice calls and automatic Rich Presence active while playing retail games, or watch 720p30 streams in 1080p.
+      </p>
+
+      <div class="hero-cta">
+        <a class="btn btn-primary" href="#install" data-en="Install on PS4" data-es="Instalar en PS4">Install on PS4</a>
+        <a class="btn btn-secondary" href="https://github.com/sedsujim/PSCordia/releases/tag/v1.0.0" target="_blank" rel="noopener" data-en="Download v1.0.0 (.pkg)" data-es="Descargar v1.0.0 (.pkg)">Download v1.0.0 (.pkg)</a>
+        <a class="btn btn-secondary" href="https://github.com/sedsujim/PSCordia" target="_blank" rel="noopener" data-en="Source Code" data-es="Código Fuente">Source Code</a>
+      </div>
+
+      <!-- Interactive PS4 1080p Stage Grid Preview (supports real Gamepad API!) -->
+      <div class="stage-preview" id="stagePreview" aria-label="PSCordia 1080p Voice Stage Grid interactive preview">
+        <div class="ps4-topbar">
+          <div class="ps4-topbar-left">
+            <strong style="font-size:0.9rem;">PSCordia</strong>
+            <span class="status-chip ok">● Daemon: PSCD00002</span>
+            <span class="status-chip dave">DAVE E2EE</span>
+          </div>
+          <div class="ps4-topbar-right">
+            <span class="status-chip game">OP 3 · Elden Ring (CUSA18723)</span>
+            <span class="status-chip pad" id="padStatusChip" data-en="🎮 Connect Controller" data-es="🎮 Conecta tu control">🎮 Connect Controller</span>
+          </div>
+        </div>
+
+        <div class="stage-body">
+          <div class="ps4-grid" id="stageGrid">
+            <div class="peer-card speaking selected" data-idx="0" data-self="1" data-vol="100">
+              <span class="mute-pill">MIC MUTED</span>
+              <div class="peer-avatar" style="background:linear-gradient(135deg,#5865f2,#0070d1);">PS</div>
+              <div class="peer-name">You (PS4)</div>
+              <div class="peer-meta"><span class="peer-state">MIC LIVE</span><span class="peer-vol">100%</span></div>
+              <div class="vol-bar"><div class="vol-fill" style="width:50%;background:#23a55a;"></div></div>
+            </div>
+            <div class="peer-card speaking" data-idx="1" data-stream="1" data-streamer="Mika" data-vol="120">
+              <span class="mute-pill">MUTED</span>
+              <span class="live-pill">LIVE 720p30</span>
+              <div class="peer-avatar" style="background:linear-gradient(135deg,#e67e22,#c0392b);">MK</div>
+              <div class="peer-name">Mika</div>
+              <div class="peer-meta"><span class="peer-state">SPEAKING</span><span class="peer-vol">120%</span></div>
+              <div class="vol-bar"><div class="vol-fill" style="width:60%;"></div></div>
+            </div>
+            <div class="peer-card" data-idx="2" data-vol="90">
+              <span class="mute-pill">MUTED</span>
+              <div class="peer-avatar" style="background:linear-gradient(135deg,#16a085,#2980b9);">AL</div>
+              <div class="peer-name">Alex</div>
+              <div class="peer-meta"><span class="peer-state">CONNECTED</span><span class="peer-vol">90%</span></div>
+              <div class="vol-bar"><div class="vol-fill" style="width:45%;"></div></div>
+            </div>
+            <div class="peer-card" data-idx="3" data-vol="100">
+              <span class="mute-pill">MUTED</span>
+              <div class="peer-avatar" style="background:linear-gradient(135deg,#8e44ad,#3498db);">RK</div>
+              <div class="peer-name">Riku</div>
+              <div class="peer-meta"><span class="peer-state">CONNECTED</span><span class="peer-vol">100%</span></div>
+              <div class="vol-bar"><div class="vol-fill" style="width:50%;"></div></div>
+            </div>
+            <div class="peer-card" data-idx="4" data-stream="1" data-streamer="Sora" data-vol="110">
+              <span class="mute-pill">MUTED</span>
+              <span class="live-pill">LIVE 720p30</span>
+              <div class="peer-avatar" style="background:linear-gradient(135deg,#d35400,#8e44ad);">SR</div>
+              <div class="peer-name">Sora</div>
+              <div class="peer-meta"><span class="peer-state">CONNECTED</span><span class="peer-vol">110%</span></div>
+              <div class="vol-bar"><div class="vol-fill" style="width:55%;"></div></div>
+            </div>
+            <div class="peer-card" data-idx="5" data-vol="80">
+              <span class="mute-pill">MUTED</span>
+              <div class="peer-avatar" style="background:linear-gradient(135deg,#2c3e50,#4ca1af);">ZN</div>
+              <div class="peer-name">Zero</div>
+              <div class="peer-meta"><span class="peer-state">CONNECTED</span><span class="peer-vol">80%</span></div>
+              <div class="vol-bar"><div class="vol-fill" style="width:40%;"></div></div>
+            </div>
+          </div>
+
+          <!-- Spotlight overlay (Cross on a LIVE card) -->
+          <div class="stage-overlay" id="spotlightOverlay">
+            <div class="spotlight-canvas">
+              <div class="spotlight-hud">
+                <span class="status-chip dave">● SPOTLIGHT · H.264 1280×720 @ 30fps · FFmpeg</span>
+                <span class="status-chip ok">VOICE ACTIVE (DAVE E2EE)</span>
+              </div>
+              <div class="spotlight-center">
+                <strong id="spotlightTitle">Watching Mika's Go Live Stream</strong>
+                <span>UDP RTP H.264 → VideoFrameServer (127.0.0.1:41908) → SDL2 YUV420</span>
+              </div>
+              <div class="spotlight-hud" style="color:var(--text-dim);">
+                <span>[○] Back to Stage Grid · [□] Toggle Mic</span>
+                <span>PSCD00001 + PSCD00002</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Daemon log overlay (OPTIONS button) -->
+          <div class="stage-overlay" id="logOverlay">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:0.84rem;">
+              <strong>DAEMON LOGS (PSCD00002)</strong>
+              <span style="font-family:var(--mono);font-size:0.74rem;color:var(--text-dim);">[OPTIONS] / [○] Close</span>
+            </div>
+            <div class="log-stream" id="demoLogs">
+              <div><span class="inf">[INF][DMN-SYS]</span> sceSystemServiceRegisterDaemon rc=0x00000000</div>
+              <div><span class="ok">[INF][AUD]</span> libSceAudioOut opened (port_type=2 VOICE, 48kHz stereo)</div>
+              <div><span class="ok">[INF][GW]</span> Connected to Discord Gateway v10 (READY)</div>
+              <div><span class="inf">[INF][PRES]</span> Active game detected: Elden Ring (CUSA18723) → OP 3 sent</div>
+              <div><span class="ok">[INF][DAVE]</span> Voice GW v8 + DAVE E2EE session established (protocol v1)</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stage-toast" id="stageToast"></div>
+
+        <div class="ps4-footerbar">
+          <div class="meter-wrap">
+            <span>TX</span>
+            <div class="meter" id="txMeter"><span></span></div>
+            <span>RX</span>
+            <div class="meter rx" id="rxMeter"><span></span></div>
+          </div>
+          <div class="pad-legend">
+            <button class="pad-key" type="button" data-action="vol-down">[L1] Vol-</button>
+            <button class="pad-key" type="button" data-action="vol-up">[R1] Vol+</button>
+            <button class="pad-key" type="button" data-action="spotlight">[×] Stream</button>
+            <button class="pad-key" type="button" data-action="local-mute">[△] Mute</button>
+            <button class="pad-key" type="button" data-action="self-mute">[□] Mic</button>
+            <button class="pad-key" type="button" data-action="logs">[OPT] Logs</button>
+            <button class="pad-key" type="button" data-action="back">[○] Back</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Metrics -->
+    <div class="metrics">
+      <div class="metric reveal" style="--d:0ms">
+        <div class="metric-val" data-count="12" data-suffix=" MB">12 MB</div>
+        <div class="metric-lbl" data-en="Capped gdd Daemon FMEM Heap" data-es="Límite de heap FMEM del daemon">Capped gdd Daemon FMEM Heap</div>
+      </div>
+      <div class="metric reveal" style="--d:70ms">
+        <div class="metric-val" data-count="25577" data-comma="true">25,577</div>
+        <div class="metric-lbl" data-en="Discord Games Indexed (< 1 KB RAM)" data-es="Juegos de Discord (< 1 KB RAM)">Discord Games Indexed (&lt; 1 KB RAM)</div>
+      </div>
+      <div class="metric reveal" style="--d:140ms">
+        <div class="metric-val">720p30</div>
+        <div class="metric-lbl" data-en="FFmpeg H.264 Watch Stream" data-es="Watch Stream H.264 vía FFmpeg">FFmpeg H.264 Watch Stream</div>
+      </div>
+      <div class="metric reveal" style="--d:210ms">
+        <div class="metric-val" data-count="48" data-suffix=" kHz">48 kHz</div>
+        <div class="metric-lbl" data-en="DAVE E2EE + libopus Voice" data-es="Voz DAVE E2EE + libopus">DAVE E2EE + libopus Voice</div>
+      </div>
+    </div>
+
+    <!-- Features -->
+    <section id="features" class="block">
+      <div class="sec-head">
+        <div class="sec-eyebrow" data-en="Capabilities" data-es="Capacidades">Capabilities</div>
+        <h2 class="sec-title" data-en="Built specifically for Orbis OS constraints" data-es="Diseñado a medida para Orbis OS">Built specifically for Orbis OS constraints</h2>
+        <p class="sec-desc" data-en="Not a web wrapper. Written in C/C++17 against OpenOrbis and PacBrew with native audio, controller, keyboard, and TLS networking." data-es="No es un wrapper web. Escrito en C/C++17 con OpenOrbis y PacBrew, audio nativo, DualShock 4, teclado del sistema y red TLS.">
+          Not a web wrapper. Written in C/C++17 against OpenOrbis and PacBrew with native audio, controller, keyboard, and TLS networking.
+        </p>
+      </div>
+
+      <div class="bento">
+        <article class="fcard">
+          <div class="ficon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+          </div>
+          <h3 data-en="Background DAVE E2EE Voice" data-es="Voz DAVE E2EE en segundo plano">Background DAVE E2EE Voice</h3>
+          <p data-en="Voice Gateway v8, discord/libdave + mlspp + OpenSSL 3, libsodium AEAD, and dynamically loaded libSceAudioOut / libSceAudioIn that stay alive inside retail games." data-es="Voice Gateway v8, discord/libdave + mlspp + OpenSSL 3, libsodium AEAD y carga dinámica de libSceAudioOut / libSceAudioIn activos dentro de juegos.">
+            Voice Gateway v8, discord/libdave + mlspp + OpenSSL 3, libsodium AEAD, and dynamically loaded libSceAudioOut / libSceAudioIn that stay alive inside retail games.
+          </p>
+        </article>
+
+        <article class="fcard">
+          <div class="ficon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          </div>
+          <h3 data-en="1080p Voice Stage Grid" data-es="Voice Stage Grid 1080p">1080p Voice Stage Grid</h3>
+          <p data-en="3×2 participant layout with asynchronous circular Discord avatars (libcurl + libpng), speaking highlights, live RX/TX meters, per-user volume (0%–200%), and local mute." data-es="Cuadrícula 3×2 con avatares circulares asíncronos (libcurl + libpng), indicador de voz, medidores RX/TX, volumen individual (0%–200%) y mute local.">
+            3×2 participant layout with asynchronous circular Discord avatars (libcurl + libpng), speaking highlights, live RX/TX meters, per-user volume (0%–200%), and local mute.
+          </p>
+        </article>
+
+        <article class="fcard">
+          <div class="ficon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+          </div>
+          <h3 data-en="Watch Stream (720p30 Spotlight)" data-es="Watch Stream (720p30 Spotlight)">Watch Stream (720p30 Spotlight)</h3>
+          <p data-en="Connects to friends' Go Live streams over UDP/DAVE, reassembles RTP H.264 frames, decodes with FFmpeg (libavcodec), and renders fullscreen without interrupting voice." data-es="Se conecta a streams Go Live de amigos sobre UDP/DAVE, reensambla RTP H.264, decodifica con FFmpeg y muestra en pantalla completa sin cortar la voz.">
+            Connects to friends' Go Live streams over UDP/DAVE, reassembles RTP H.264 frames, decodes with FFmpeg (libavcodec), and renders fullscreen without interrupting voice.
+          </p>
+        </article>
+
+        <article class="fcard">
+          <div class="ficon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15 8.5 22 9.3 17 14 18.2 21 12 17.7 5.8 21 7 14 2 9.3 9 8.5 12 2"/></svg>
+          </div>
+          <h3 data-en="Universal PS4 Rich Presence" data-es="Rich Presence universal de PS4">Universal PS4 Rich Presence</h3>
+          <p data-en="Detects foreground games via sceSystemServiceGetAppIdOfBigApp + sceKernelGetAppInfo, resolves CUSA/PPSA IDs via SerialStation &amp; Sony TMDB, and matches 25,577 official Discord games in &lt; 1 KB RAM." data-es="Detecta juegos vía sceSystemServiceGetAppIdOfBigApp + sceKernelGetAppInfo, resuelve CUSA/PPSA con SerialStation y Sony TMDB, y busca entre 25.577 juegos en &lt; 1 KB de RAM.">
+            Detects foreground games via sceSystemServiceGetAppIdOfBigApp + sceKernelGetAppInfo, resolves CUSA/PPSA IDs via SerialStation &amp; Sony TMDB, and matches 25,577 official Discord games in &lt; 1 KB RAM.
+          </p>
+        </article>
+
+        <article class="fcard">
+          <div class="ficon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          </div>
+          <h3 data-en="Native Text Chat &amp; DS4 Input" data-es="Chat de texto y DualShock 4">Native Text Chat &amp; DS4 Input</h3>
+          <p data-en="Browse guilds and channels, read real-time Gateway messages, send text with the native PS4 keyboard (libSceImeDialog), and monitor voice state through the DualShock 4 light bar." data-es="Navega por servidores y canales, lee mensajes en tiempo real, escribe con el teclado nativo de PS4 (libSceImeDialog) y ve el estado de voz en el LED del DualShock 4.">
+            Browse guilds and channels, read real-time Gateway messages, send text with the native PS4 keyboard (libSceImeDialog), and monitor voice state through the DualShock 4 light bar.
+          </p>
+        </article>
+
+        <article class="fcard">
+          <div class="ficon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          </div>
+          <h3 data-en="Reproducible CI &amp; MIT License" data-es="Compilación reproducible y MIT">Reproducible CI &amp; MIT License</h3>
+          <p data-en="Fully open source under MIT. Build locally with Docker on Windows, Linux, or macOS, or generate release binaries directly in GitHub Actions with zero local setup." data-es="100% código abierto bajo MIT. Compila en local con Docker (Windows/Linux/macOS) o genera el .pkg y daemon directamente en GitHub Actions sin instalar nada.">
+            Fully open source under MIT. Build locally with Docker on Windows, Linux, or macOS, or generate release binaries directly in GitHub Actions with zero local setup.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Architecture -->
+    <section id="architecture" class="block">
+      <div class="sec-head">
+        <div class="sec-eyebrow" data-en="Architecture" data-es="Arquitectura">Architecture</div>
+        <h2 class="sec-title" data-en="How it survives launching retail PS4 games" data-es="Cómo sobrevive al abrir juegos de PS4">How it survives launching retail PS4 games</h2>
+        <p class="sec-desc" data-en="Orbis OS suspends or terminates the previous foreground eboot.bin whenever a retail title launches. PSCordia isolates all persistent state in a lightweight gdd system daemon." data-es="Orbis OS suspende o cierra el eboot.bin anterior al abrir un juego. PSCordia aísla toda la conexión y audio en un daemon gdd ligero en segundo plano.">
+          Orbis OS suspends or terminates the previous foreground eboot.bin whenever a retail title launches. PSCordia isolates all persistent state in a lightweight gdd system daemon.
+        </p>
+      </div>
+
+      <div class="arch-box">
+        <div class="arch-grid">
+          <div class="proc-card">
+            <div class="proc-head">
+              <span class="proc-id">PSCD00001 · UI PKG</span>
+              <span style="font-size:0.78rem;color:var(--text-muted);">Foreground App</span>
+            </div>
+            <h3>PSCordia-DAVE.pkg</h3>
+            <ul class="proc-list">
+              <li>1080p SDL2 + <code class="inline">SDL2_ttf</code> UI (Classic, Stage Grid, Spotlight)</li>
+              <li>DualShock 4 (<code class="inline">libScePad</code>) + <code class="inline">libSceImeDialog</code></li>
+              <li>Async circular <code class="inline">AvatarCache</code> (<code class="inline">libcurl</code> + <code class="inline">libpng</code>)</li>
+              <li>FFmpeg H.264 <code class="inline">VideoDecoderClient</code></li>
+              <li>Launches <code class="inline">PSCD00002</code> via <code class="inline">sceSystemServiceLaunchApp</code></li>
+            </ul>
+          </div>
+
+          <div class="ipc-bridge">
+            <strong>Localhost IPC</strong>
+            127.0.0.1:41907 (NDJSON)<br />
+            127.0.0.1:41908 (Video)
+            <div class="ipc-track" aria-hidden="true">
+              <div class="ipc-line top"></div>
+              <div class="ipc-line bot"></div>
+              <div class="ipc-dot tx"></div>
+              <div class="ipc-dot rx"></div>
+            </div>
+            <span style="color:#79e2a4;">UI exit keeps call alive</span>
+          </div>
+
+          <div class="proc-card">
+            <div class="proc-head">
+              <span class="proc-id dmn">PSCD00002 · gdd Daemon</span>
+              <span style="font-size:0.78rem;color:var(--text-muted);">12 MB FMEM Cap</span>
+            </div>
+            <h3>pscordiad-DAVE.self</h3>
+            <ul class="proc-list">
+              <li><code class="inline">sceSystemServiceRegisterDaemon</code> + <code class="inline">--wrap</code> 12 MB heap cap</li>
+              <li>Discord Gateway v10, REST v10, Voice GW v8 + DAVE E2EE</li>
+              <li>Dynamic <code class="inline">libSceAudioOut</code> + <code class="inline">libSceAudioIn</code> PRX loading</li>
+              <li>48 kHz <code class="inline">libopus</code> multi-speaker mixer &amp; stream bridge</li>
+              <li><code class="inline">Ps4GameTracker</code> Universal Rich Presence + playtime</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Installation (Spicetify-inspired tabbed guide with copy buttons) -->
+    <section id="install" class="block">
+      <div class="sec-head">
+        <div class="sec-eyebrow" data-en="Installation" data-es="Instalación">Installation</div>
+        <h2 class="sec-title" data-en="Get running on GoldHEN in minutes" data-es="Instálalo en GoldHEN en pocos minutos">Get running on GoldHEN in minutes</h2>
+        <p class="sec-desc" data-en="Install the prebuilt v1.0.0 release assets on your PS4, or compile from source with Docker or GitHub Actions." data-es="Instala los archivos compilados de v1.0.0 en tu PS4, o compila desde código fuente con Docker o GitHub Actions.">
+          Install the prebuilt v1.0.0 release assets on your PS4, or compile from source with Docker or GitHub Actions.
+        </p>
+      </div>
+
+      <div class="install-panel">
+        <div class="tabs" role="tablist" data-tab-group="install">
+          <button class="tab-btn active" type="button" data-tab="ps4-goldhen" data-en="PS4 (GoldHEN)" data-es="PS4 (GoldHEN)">PS4 (GoldHEN)</button>
+          <button class="tab-btn" type="button" data-tab="build-docker" data-en="Build with Docker" data-es="Compilar con Docker">Build with Docker</button>
+          <button class="tab-btn" type="button" data-tab="build-actions" data-en="GitHub Actions" data-es="GitHub Actions">GitHub Actions</button>
+        </div>
+
+        <!-- Tab 1: PS4 GoldHEN -->
+        <div class="tab-content active" data-panel="ps4-goldhen">
+          <div class="steps">
+            <div class="step">
+              <div class="step-num">1</div>
+              <div>
+                <h4 data-en="Install the UI package (PSCD00001)" data-es="Instala el .pkg de interfaz (PSCD00001)">Install the UI package (PSCD00001)</h4>
+                <p>
+                  <span data-en="Download the latest assets from" data-es="Descarga los archivos desde">Download the latest assets from</span>
+                  <a href="https://github.com/sedsujim/PSCordia/releases/tag/v1.0.0" target="_blank" rel="noopener" style="color:#8cb0ff;text-decoration:underline;">GitHub Releases</a>,
+                  <span data-en="copy" data-es="copia">copy</span>
+                  <code class="inline">PSCordia-DAVE.pkg</code>
+                  <span data-en="to USB or" data-es="por USB o a">to USB or</span>
+                  <code class="inline">/data/pkg/</code>
+                  <span data-en="and install via GoldHEN → Package Installer." data-es="e instálalo desde GoldHEN → Package Installer.">and install via GoldHEN → Package Installer.</span>
+                </p>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-num">2</div>
+              <div>
+                <h4 data-en="Install the background daemon (PSCD00002)" data-es="Instala el daemon en segundo plano (PSCD00002)">Install the background daemon (PSCD00002)</h4>
+                <p>
+                  <span data-en="Connect via GoldHEN FTP (port 2121), send" data-es="Conéctate por FTP de GoldHEN (puerto 2121), ejecuta">Connect via GoldHEN FTP (port 2121), send</span>
+                  <code class="inline">MTRW</code>
+                  <span data-en="to mount" data-es="para montar">to mount</span>
+                  <code class="inline">/system</code>
+                  <span data-en="read-write, and upload both files to the exact paths below:" data-es="en escritura y sube ambos archivos a estas rutas exactas:">read-write, and upload both files to the exact paths below:</span>
+                </p>
+                <div class="code-wrap">
+                  <div class="code-head">
+                    <span>PS4 FTP Target Paths</span>
+                    <button class="copy-btn" type="button" data-copy="pscordiad-DAVE.self   -> /system/vsh/app/PSCD00002/eboot.bin
+PSCD00002_param.sfo   -> /system/vsh/app/PSCD00002/sce_sys/param.sfo">Copy</button>
+                  </div>
+                  <pre>pscordiad-DAVE.self   -&gt; /system/vsh/app/PSCD00002/eboot.bin
+PSCD00002_param.sfo   -&gt; /system/vsh/app/PSCD00002/sce_sys/param.sfo</pre>
+                </div>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-num">3</div>
+              <div>
+                <h4 data-en="Configure /data/pscordia/" data-es="Configura /data/pscordia/">Configure /data/pscordia/</h4>
+                <p>
+                  <span data-en="Upload" data-es="Sube">Upload</span>
+                  <code class="inline">detectable_index.txt</code>
+                  <span data-en="(from Releases) to" data-es="(de Releases) a">(from Releases) to</span>
+                  <code class="inline">/data/pscordia/detectable_index.txt</code>
+                  <span data-en="and create" data-es="y crea">and create</span>
+                  <code class="inline">/data/pscordia/config.json</code>:
+                </p>
+                <div class="code-wrap">
+                  <div class="code-head">
+                    <span>/data/pscordia/config.json</span>
+                    <button class="copy-btn" type="button" data-copy='{
+  "token": "PUT_YOUR_DISCORD_TOKEN_HERE",
+  "account_type": "user",
+  "locale": "en-US",
+  "verify_tls": true,
+  "log_to_file": true,
+  "audio": {
+    "output_port": "voice",
+    "input_gain": 1.0,
+    "output_volume": 1.0,
+    "vad_threshold": 0.015,
+    "start_muted": false
+  }
+}'>Copy</button>
+                  </div>
+                  <pre>{
+  "token": "PUT_YOUR_DISCORD_TOKEN_HERE",
+  "account_type": "user",
+  "locale": "en-US",
+  "verify_tls": true,
+  "log_to_file": true,
+  "audio": {
+    "output_port": "voice",
+    "input_gain": 1.0,
+    "output_volume": 1.0,
+    "vad_threshold": 0.015,
+    "start_muted": false
+  }
+}</pre>
+                </div>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-num">4</div>
+              <div>
+                <h4 data-en="Reboot once &amp; launch" data-es="Reinicia una vez y abre PSCordia">Reboot once &amp; launch</h4>
+                <p>
+                  <span data-en="Reboot your PS4 once after installing" data-es="Reinicia tu PS4 una vez tras copiar">Reboot your PS4 once after installing</span>
+                  <code class="inline">PSCD00002</code>,
+                  <span data-en="re-enable GoldHEN, and launch PSCordia. When updating a running daemon over FTP, rename" data-es="activa GoldHEN y abre PSCordia. Al actualizar un daemon ya activo por FTP, renombra">re-enable GoldHEN, and launch PSCordia. When updating a running daemon over FTP, rename</span>
+                  <code class="inline">eboot.bin</code> &rarr; <code class="inline">eboot.old</code> (<code class="inline">RNFR</code>/<code class="inline">RNTO</code>),
+                  <span data-en="upload the new binary, delete the old one, and reboot." data-es="sube el nuevo binario, borra el viejo y reinicia.">upload the new binary, delete the old one, and reboot.</span>
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Build with Docker -->
+        <div class="tab-content" data-panel="build-docker">
+          <div class="steps">
+            <div class="step">
+              <div class="step-num">1</div>
+              <div>
+                <h4 data-en="Clone the repository" data-es="Clona el repositorio">Clone the repository</h4>
+                <div class="code-wrap">
+                  <div class="code-head">
+                    <span>Git</span>
+                    <button class="copy-btn" type="button" data-copy="git clone https://github.com/sedsujim/PSCordia.git
+cd PSCordia">Copy</button>
+                  </div>
+                  <pre>git clone https://github.com/sedsujim/PSCordia.git
+cd PSCordia</pre>
+                </div>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-num">2</div>
+              <div>
+                <h4 data-en="Compile PKG + Daemon with DAVE E2EE &amp; Video" data-es="Compila PKG + Daemon con DAVE E2EE y Video">Compile PKG + Daemon with DAVE E2EE &amp; Video</h4>
+                <div class="code-wrap">
+                  <div class="code-head">
+                    <span>Windows (PowerShell)</span>
+                    <button class="copy-btn" type="button" data-copy=".\scripts\build_pkg.ps1 -WithDave">Copy</button>
+                  </div>
+                  <pre>.\scripts\build_pkg.ps1 -WithDave</pre>
+                </div>
+                <div class="code-wrap">
+                  <div class="code-head">
+                    <span>Linux / macOS</span>
+                    <button class="copy-btn" type="button" data-copy="./scripts/build_pkg.sh --with-dave">Copy</button>
+                  </div>
+                  <pre>./scripts/build_pkg.sh --with-dave</pre>
+                </div>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-num">3</div>
+              <div>
+                <h4 data-en="Optional: regenerate Discord detectable games index" data-es="Opcional: regenerar índice de juegos detectables">Optional: regenerate Discord detectable games index</h4>
+                <div class="code-wrap">
+                  <div class="code-head">
+                    <span>PowerShell</span>
+                    <button class="copy-btn" type="button" data-copy=".\scripts\build_detectable_index.ps1">Copy</button>
+                  </div>
+                  <pre>.\scripts\build_detectable_index.ps1</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: GitHub Actions -->
+        <div class="tab-content" data-panel="build-actions">
+          <div class="steps">
+            <div class="step">
+              <div class="step-num">1</div>
+              <div>
+                <h4 data-en="Fork or open the Actions tab" data-es="Haz fork o abre la pestaña Actions">Fork or open the Actions tab</h4>
+                <p data-en="The included workflow (.github/workflows/build-ps4.yml) builds the full OpenOrbis + PacBrew + libdave + mlspp image on GitHub Linux runners with zero local Docker setup." data-es="El workflow incluido (.github/workflows/build-ps4.yml) compila toda la imagen OpenOrbis + PacBrew + libdave + mlspp en runners Linux de GitHub sin instalar Docker.">
+                  The included workflow (<code class="inline">.github/workflows/build-ps4.yml</code>) builds the full OpenOrbis + PacBrew + <code class="inline">libdave</code> + <code class="inline">mlspp</code> image on GitHub Linux runners with zero local Docker setup.
+                </p>
+              </div>
+            </div>
+            <div class="step">
+              <div class="step-num">2</div>
+              <div>
+                <h4 data-en="Trigger Build PSCordia with DAVE enabled" data-es="Ejecuta Build PSCordia con DAVE activado">Trigger Build PSCordia with DAVE enabled</h4>
+                <p data-en="Go to Actions -> Build PSCordia (PS4 PKG + Daemon) -> Run workflow, check with_dave = true, and download the PSCordia-PS4-with-dave artifact." data-es="Ve a Actions -> Build PSCordia (PS4 PKG + Daemon) -> Run workflow, marca with_dave = true y descarga el artefacto PSCordia-PS4-with-dave.">
+                  Go to <strong>Actions &rarr; Build PSCordia (PS4 PKG + Daemon) &rarr; Run workflow</strong>, set <code class="inline">with_dave = true</code>, and download the <code class="inline">PSCordia-PS4-with-dave</code> artifact.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- DualShock 4 Controls -->
+    <section id="controls" class="block">
+      <div class="sec-head">
+        <div class="sec-eyebrow" data-en="Controls" data-es="Controles">Controls</div>
+        <h2 class="sec-title" data-en="DualShock 4 button mapping" data-es="Controles DualShock 4">DualShock 4 button mapping</h2>
+      </div>
+
+      <div class="install-panel">
+        <div class="tabs" role="tablist" data-tab-group="controls">
+          <button class="tab-btn active" type="button" data-tab="ctrl-stage" data-en="Voice Stage Grid &amp; Spotlight" data-es="Voice Stage Grid y Spotlight">Voice Stage Grid &amp; Spotlight</button>
+          <button class="tab-btn" type="button" data-tab="ctrl-classic" data-en="Classic View (Servers / Chat)" data-es="Vista Clásica (Servidores / Chat)">Classic View (Servers / Chat)</button>
+        </div>
+
+        <div class="tab-content active" data-panel="ctrl-stage" style="padding:10px 18px;">
+          <table class="ctrl-table">
+            <thead>
+              <tr>
+                <th data-en="Button" data-es="Botón">Button</th>
+                <th data-en="Action" data-es="Acción">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><span class="kbd">D-Pad</span></td><td data-en="Select participant tile (3×2 grid)" data-es="Elegir tarjeta de participante (cuadrícula 3×2)">Select participant tile (3×2 grid)</td></tr>
+              <tr><td><span class="kbd">L1</span><span class="kbd">R1</span></td><td data-en="Adjust selected user volume (0%–200% in 10% steps)" data-es="Subir / bajar volumen individual del usuario (0%–200%)">Adjust selected user volume (0%–200% in 10% steps)</td></tr>
+              <tr><td><span class="kbd">△</span></td><td data-en="Locally mute/unmute selected user (or self mic)" data-es="Mutear localmente al usuario seleccionado (o tu micro)">Locally mute/unmute selected user (or self mic)</td></tr>
+              <tr><td><span class="kbd">□</span></td><td data-en="Mute / unmute your microphone" data-es="Silenciar / activar tu micrófono">Mute / unmute your microphone</td></tr>
+              <tr><td><span class="kbd">×</span></td><td data-en="Open fullscreen Spotlight on selected user's stream" data-es="Abrir stream del usuario a pantalla completa (Spotlight)">Open fullscreen Spotlight on selected user's stream</td></tr>
+              <tr><td><span class="kbd">R2</span></td><td data-en="Open Available Streams picker" data-es="Abrir lista de streams disponibles">Open Available Streams picker</td></tr>
+              <tr><td><span class="kbd">L2</span></td><td data-en="Switch back to Classic View (Channels / Chat)" data-es="Volver a Vista Clásica (Canales / Chat)">Switch back to Classic View (Channels / Chat)</td></tr>
+              <tr><td><span class="kbd">○</span></td><td data-en="In Spotlight: return to Grid · In Grid: leave voice" data-es="En Spotlight: volver al Grid · En Grid: salir de voz">In Spotlight: return to Grid · In Grid: leave voice</td></tr>
+              <tr><td><span class="kbd">OPTIONS</span></td><td data-en="Toggle daemon log viewer" data-es="Mostrar / ocultar logs del daemon">Toggle daemon log viewer</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="tab-content" data-panel="ctrl-classic" style="padding:10px 18px;">
+          <table class="ctrl-table">
+            <thead>
+              <tr>
+                <th data-en="Button" data-es="Botón">Button</th>
+                <th data-en="Action" data-es="Acción">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><span class="kbd">L1</span><span class="kbd">R1</span></td><td data-en="Switch active pane (Servers / Channels / Chat)" data-es="Cambiar panel activo (Servidores / Canales / Chat)">Switch active pane (Servers / Channels / Chat)</td></tr>
+              <tr><td><span class="kbd">D-Pad ↑/↓</span></td><td data-en="Navigate server/channel list or scroll messages" data-es="Moverse por listas o desplazarse por el chat">Navigate server/channel list or scroll messages</td></tr>
+              <tr><td><span class="kbd">×</span></td><td data-en="Select server/channel, join voice, or open PS4 keyboard" data-es="Seleccionar servidor/canal, entrar a voz o abrir teclado PS4">Select server/channel, join voice, or open PS4 keyboard</td></tr>
+              <tr><td><span class="kbd">△</span></td><td data-en="Mute / unmute microphone" data-es="Silenciar / activar tu micrófono">Mute / unmute microphone</td></tr>
+              <tr><td><span class="kbd">□</span></td><td data-en="Toggle Available Streams overlay" data-es="Abrir / cerrar lista de streams disponibles">Toggle Available Streams overlay</td></tr>
+              <tr><td><span class="kbd">L2</span></td><td data-en="Switch to Voice Stage Grid (while in voice)" data-es="Ir a Voice Stage Grid (estando en llamada)">Switch to Voice Stage Grid (while in voice)</td></tr>
+              <tr><td><span class="kbd">○</span></td><td data-en="Leave voice channel" data-es="Salir del canal de voz">Leave voice channel</td></tr>
+              <tr><td><span class="kbd">OPTIONS</span></td><td data-en="Toggle daemon log viewer" data-es="Mostrar / ocultar logs del daemon">Toggle daemon log viewer</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Notes & Limitations -->
+    <section id="notes" class="block">
+      <div class="sec-head">
+        <div class="sec-eyebrow" data-en="Notes" data-es="Notas">Notes</div>
+        <h2 class="sec-title" data-en="Limitations &amp; Disclaimer" data-es="Limitaciones y avisos">Limitations &amp; Disclaimer</h2>
+      </div>
+      <div class="callouts">
+        <div class="callout warn">
+          <h3 data-en="Account Type &amp; Discord ToS" data-es="Tipo de cuenta y ToS de Discord">Account Type &amp; Discord ToS</h3>
+          <p data-en="Both user and bot tokens are supported in config.json. Automating a personal Discord user account is against Discord's Terms of Service — use at your own discretion, or test with a bot or dedicated secondary account." data-es="Soporta tokens de usuario y de bot en config.json. Automatizar una cuenta personal infringe los Términos de Servicio de Discord; úsalo bajo tu propia responsabilidad o prueba con un bot o cuenta secundaria.">
+            Both <code class="inline">user</code> and <code class="inline">bot</code> tokens are supported in <code class="inline">config.json</code>. Automating a personal Discord user account is against Discord's Terms of Service — use at your own discretion, or test with a bot or dedicated secondary account.
+          </p>
+        </div>
+        <div class="callout">
+          <h3 data-en="Outgoing Go Live &amp; Hardware Support" data-es="Go Live saliente y hardware">Outgoing Go Live &amp; Hardware Support</h3>
+          <p data-en="Watching friends' streams works natively on PS4. Broadcasting your PS4 screen requires a firmware-specific kernel framebuffer capture payload (not included for FW 12.52). Tested on real PS4 hardware with GoldHEN." data-es="Ver streams de amigos funciona de forma nativa en PS4. Transmitir tu pantalla requiere captura de framebuffer por kernel específica de cada firmware (no incluida para FW 12.52). Probado en PS4 real con GoldHEN.">
+            Watching friends' streams works natively on PS4. Broadcasting your PS4 screen requires a firmware-specific kernel framebuffer capture payload (not included for FW 12.52). Tested on real PS4 hardware with GoldHEN.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Footer -->
+    <footer>
+      <div class="footer-inner">
+        <div>
+          <strong>PSCordia</strong> · <span data-en="Open-source PS4 Homebrew · MIT License" data-es="Homebrew PS4 de código abierto · Licencia MIT">Open-source PS4 Homebrew · MIT License</span>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/sedsujim/PSCordia" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/sedsujim/PSCordia/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="https://github.com/sedsujim/PSCordia/blob/main/docs/DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a>
+          <a href="https://github.com/sedsujim/PSCordia/blob/main/README_ES.md" target="_blank" rel="noopener">README (ES)</a>
+          <a href="https://github.com/sedsujim/PSCordia/issues" target="_blank" rel="noopener">Issues</a>
+        </div>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    // Tab switching (install & controls)
+    document.querySelectorAll('.tabs').forEach((tabBar) => {
+      const panel = tabBar.closest('.install-panel');
+      tabBar.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = btn.getAttribute('data-tab');
+          tabBar.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          panel.querySelectorAll('.tab-content').forEach((c) => {
+            c.classList.toggle('active', c.getAttribute('data-panel') === target);
+          });
+        });
+      });
+    });
+
+    // Copy buttons
+    document.querySelectorAll('.copy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const text = btn.getAttribute('data-copy') || '';
+        try {
+          await navigator.clipboard.writeText(text);
+          const orig = btn.textContent;
+          btn.textContent = 'Copied';
+          btn.classList.add('copied');
+          setTimeout(() => {
+            btn.textContent = orig;
+            btn.classList.remove('copied');
+          }, 1500);
+        } catch {
+          btn.textContent = 'Failed';
+        }
+      });
+    });
+
+    // EN / ES toggle
+    const langBtns = document.querySelectorAll('.lang-btn');
+    function setLang(lang) {
+      document.documentElement.lang = lang;
+      langBtns.forEach((b) => b.classList.toggle('active', b.getAttribute('data-lang') === lang));
+      document.querySelectorAll('[data-en][data-es]').forEach((el) => {
+        if (el.id === 'padStatusChip' && el.classList.contains('connected')) return;
+        el.textContent = el.getAttribute('data-' + lang);
+      });
+    }
+    langBtns.forEach((btn) => {
+      btn.addEventListener('click', () => setLang(btn.getAttribute('data-lang')));
+    });
+
+    // Scroll progress bar & active nav link
+    const progressEl = document.getElementById('scrollProgress');
+    const navAnchors = Array.from(document.querySelectorAll('.nav-links a[href^="#"]'));
+    const trackedSections = navAnchors
+      .map((a) => document.querySelector(a.getAttribute('href')))
+      .filter(Boolean);
+
+    function onScroll() {
+      const h = document.documentElement;
+      const max = h.scrollHeight - h.clientHeight;
+      if (progressEl && max > 0) {
+        progressEl.style.width = ((h.scrollTop / max) * 100).toFixed(2) + '%';
+      }
+      const y = window.scrollY + 140;
+      let activeId = '';
+      for (const sec of trackedSections) {
+        if (sec.offsetTop <= y) activeId = sec.id;
+      }
+      navAnchors.forEach((a) => {
+        a.classList.toggle('active', a.getAttribute('href') === '#' + activeId);
+      });
+    }
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+
+    // Auto-mark major blocks/cards for smooth scroll reveal
+    document.querySelectorAll('.sec-head, .fcard, .arch-box, .install-panel, .callout').forEach((el, idx) => {
+      el.classList.add('reveal');
+      if (el.classList.contains('fcard')) {
+        el.style.setProperty('--d', ((idx % 3) * 75) + 'ms');
+      }
+    });
+
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if ('IntersectionObserver' in window && !reduceMotion) {
+      const io = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          const el = entry.target;
+          el.classList.add('in');
+
+          // Count-up animation on metric values
+          const valEl = el.querySelector('[data-count]');
+          if (valEl && !valEl.dataset.counted) {
+            valEl.dataset.counted = '1';
+            const target = parseInt(valEl.dataset.count, 10);
+            const suffix = valEl.dataset.suffix || '';
+            const useComma = valEl.dataset.comma === 'true';
+            const duration = 900;
+            const start = performance.now();
+            function step(now) {
+              const t = Math.min(1, (now - start) / duration);
+              const eased = 1 - Math.pow(1 - t, 3);
+              const cur = Math.round(target * eased);
+              valEl.textContent = (useComma ? cur.toLocaleString('en-US') : String(cur)) + suffix;
+              if (t < 1) requestAnimationFrame(step);
+            }
+            requestAnimationFrame(step);
+          }
+          io.unobserve(el);
+        });
+      }, { threshold: 0.14 });
+
+      document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
+    } else {
+      document.querySelectorAll('.reveal').forEach((el) => el.classList.add('in'));
+    }
+
+    // Cursor spotlight on Bento feature cards
+    document.querySelectorAll('.fcard').forEach((card) => {
+      card.addEventListener('mousemove', (e) => {
+        const r = card.getBoundingClientRect();
+        card.style.setProperty('--mx', (e.clientX - r.left) + 'px');
+        card.style.setProperty('--my', (e.clientY - r.top) + 'px');
+      });
+    });
+
+    // Interactive PS4 Stage Grid + Real Gamepad API (DualShock 4 / DualSense / Xbox)
+    const peerCards = Array.from(document.querySelectorAll('#stageGrid .peer-card'));
+    const spotlightOverlay = document.getElementById('spotlightOverlay');
+    const spotlightTitle = document.getElementById('spotlightTitle');
+    const logOverlay = document.getElementById('logOverlay');
+    const demoLogs = document.getElementById('demoLogs');
+    const stageToast = document.getElementById('stageToast');
+    const padChip = document.getElementById('padStatusChip');
+    const txMeter = document.getElementById('txMeter');
+
+    let selectedIdx = 0;
+    let selfMuted = false;
+    let toastTimer = null;
+    const localMuted = peerCards.map(() => false);
+
+    function showToast(msg) {
+      if (!stageToast) return;
+      stageToast.textContent = msg;
+      stageToast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => stageToast.classList.remove('show'), 1800);
+    }
+
+    function appendDemoLog(tag, msg) {
+      if (!demoLogs) return;
+      const line = document.createElement('div');
+      line.innerHTML = '<span class="inf">[INF][' + tag + ']</span> ' + msg;
+      demoLogs.appendChild(line);
+      while (demoLogs.children.length > 12) demoLogs.removeChild(demoLogs.firstChild);
+      demoLogs.scrollTop = demoLogs.scrollHeight;
+    }
+
+    function flashPadKey(action) {
+      const btn = document.querySelector('.pad-key[data-action="' + action + '"]');
+      if (!btn) return;
+      btn.classList.add('flash');
+      setTimeout(() => btn.classList.remove('flash'), 170);
+    }
+
+    function selectTile(idx) {
+      if (!peerCards.length) return;
+      selectedIdx = Math.max(0, Math.min(peerCards.length - 1, idx));
+      peerCards.forEach((c, i) => c.classList.toggle('selected', i === selectedIdx));
+    }
+
+    function updateSelfMuteUi() {
+      const selfCard = peerCards[0];
+      if (!selfCard) return;
+      selfCard.classList.toggle('muted', selfMuted);
+      if (selfMuted) selfCard.classList.remove('speaking');
+      const st = selfCard.querySelector('.peer-state');
+      if (st) st.textContent = selfMuted ? 'MUTED' : 'MIC LIVE';
+      if (txMeter) txMeter.classList.toggle('muted', selfMuted);
+    }
+
+    function adjustSelectedVolume(delta) {
+      const card = peerCards[selectedIdx];
+      if (!card) return;
+      if (card.dataset.self === '1') {
+        showToast('Select another user to adjust volume');
+        return;
+      }
+      const cur = parseInt(card.dataset.vol || '100', 10);
+      const next = Math.max(0, Math.min(200, cur + delta));
+      card.dataset.vol = String(next);
+      const volTxt = card.querySelector('.peer-vol');
+      const volBar = card.querySelector('.vol-fill');
+      if (volTxt) volTxt.textContent = next + '%';
+      if (volBar) volBar.style.width = (next / 2) + '%';
+      const name = card.querySelector('.peer-name')?.textContent || 'User';
+      showToast(name + ' volume: ' + next + '%');
+      appendDemoLog('IPC', 'set_user_volume user=' + name + ' vol=' + next + '%');
+    }
+
+    function toggleLocalMute() {
+      const card = peerCards[selectedIdx];
+      if (!card) return;
+      if (card.dataset.self === '1') {
+        toggleSelfMute();
+        return;
+      }
+      localMuted[selectedIdx] = !localMuted[selectedIdx];
+      card.classList.toggle('muted', localMuted[selectedIdx]);
+      if (localMuted[selectedIdx]) card.classList.remove('speaking');
+      const st = card.querySelector('.peer-state');
+      if (st) st.textContent = localMuted[selectedIdx] ? 'MUTED' : 'CONNECTED';
+      const name = card.querySelector('.peer-name')?.textContent || 'User';
+      showToast(name + (localMuted[selectedIdx] ? ' muted locally' : ' unmuted'));
+      appendDemoLog('IPC', 'set_user_local_mute user=' + name + ' muted=' + localMuted[selectedIdx]);
+    }
+
+    function toggleSelfMute() {
+      selfMuted = !selfMuted;
+      updateSelfMuteUi();
+      showToast(selfMuted ? 'Microphone muted' : 'Microphone active');
+      appendDemoLog('AUD', 'set_mute muted=' + selfMuted);
+    }
+
+    function openSpotlight() {
+      const card = peerCards[selectedIdx];
+      if (!card) return;
+      if (card.dataset.stream === '1') {
+        const who = card.dataset.streamer || 'Friend';
+        if (spotlightTitle) spotlightTitle.textContent = "Watching " + who + "'s Go Live Stream";
+        logOverlay?.classList.remove('open');
+        spotlightOverlay?.classList.add('open');
+        showToast('Spotlight: ' + who + ' (720p30)');
+        appendDemoLog('STREAM', 'watch_stream streamer=' + who + ' (H.264 720p30)');
+      } else {
+        showToast('Select a LIVE tile (Mika or Sora) for Spotlight');
+      }
+    }
+
+    function toggleLogs() {
+      spotlightOverlay?.classList.remove('open');
+      logOverlay?.classList.toggle('open');
+    }
+
+    function handleBack() {
+      if (spotlightOverlay?.classList.contains('open')) {
+        spotlightOverlay.classList.remove('open');
+        showToast('Returned to Voice Stage Grid');
+      } else if (logOverlay?.classList.contains('open')) {
+        logOverlay.classList.remove('open');
+      } else {
+        showToast('Circle pressed (leaves voice on PS4)');
+      }
+    }
+
+    function triggerAction(action) {
+      flashPadKey(action);
+      if (action === 'vol-down') adjustSelectedVolume(-10);
+      else if (action === 'vol-up') adjustSelectedVolume(10);
+      else if (action === 'local-mute') toggleLocalMute();
+      else if (action === 'self-mute') toggleSelfMute();
+      else if (action === 'spotlight') openSpotlight();
+      else if (action === 'logs') toggleLogs();
+      else if (action === 'back') handleBack();
+    }
+
+    peerCards.forEach((card, i) => {
+      card.addEventListener('click', () => {
+        if (selectedIdx === i && card.dataset.stream === '1') {
+          triggerAction('spotlight');
+        } else {
+          selectTile(i);
+        }
+      });
+    });
+
+    document.querySelectorAll('.pad-key[data-action]').forEach((btn) => {
+      btn.addEventListener('click', () => triggerAction(btn.getAttribute('data-action')));
+    });
+
+    // Live speaking animation for non-muted tiles
+    if (peerCards.length === 6 && !reduceMotion) {
+      let tick = 0;
+      const patterns = [
+        [true, true, false, false, false, false],
+        [false, true, true, false, false, false],
+        [true, false, false, true, true, false],
+        [false, true, false, false, true, true]
+      ];
+      setInterval(() => {
+        tick = (tick + 1) % patterns.length;
+        const p = patterns[tick];
+        peerCards.forEach((card, i) => {
+          const isMuted = (i === 0 && selfMuted) || localMuted[i];
+          const speak = !isMuted && p[i];
+          card.classList.toggle('speaking', speak);
+          const st = card.querySelector('.peer-state');
+          if (st && !isMuted) {
+            if (i === 0) st.textContent = speak ? 'MIC LIVE' : 'IDLE';
+            else st.textContent = speak ? 'SPEAKING' : 'CONNECTED';
+          }
+        });
+      }, 2400);
+    }
+
+    // HTML5 Gamepad API (DualShock 4 / DualSense / Standard Gamepad)
+    let activePadIndex = null;
+    let prevButtons = [];
+    let lastStickMove = 0;
+
+    function formatPadName(id) {
+      const lower = (id || '').toLowerCase();
+      if (lower.includes('dualsense') || lower.includes('0ce6')) return 'DualSense Connected';
+      if (lower.includes('dualshock') || lower.includes('wireless controller') || lower.includes('05c4') || lower.includes('09cc')) return 'DualShock 4 Connected';
+      if (lower.includes('xbox')) return 'Xbox Controller Connected';
+      return 'Controller Connected';
+    }
+
+    function updatePadChip(gp) {
+      if (!padChip) return;
+      if (gp) {
+        padChip.classList.add('connected');
+        padChip.textContent = '● ' + formatPadName(gp.id);
+      } else {
+        padChip.classList.remove('connected');
+        const lang = document.documentElement.lang === 'es' ? 'es' : 'en';
+        padChip.textContent = padChip.getAttribute('data-' + lang) || '🎮 Connect Controller';
+      }
+    }
+
+    function moveGrid(dx, dy) {
+      const cols = window.innerWidth <= 600 ? 2 : 3;
+      let next = selectedIdx + dx + dy * cols;
+      if (next >= 0 && next < peerCards.length) {
+        selectTile(next);
+      }
+    }
+
+    window.addEventListener('gamepadconnected', (e) => {
+      activePadIndex = e.gamepad.index;
+      prevButtons = e.gamepad.buttons.map((b) => b.pressed);
+      updatePadChip(e.gamepad);
+      showToast(formatPadName(e.gamepad.id) + ' — Use D-Pad, L1/R1, ×, △, □, ○, OPTIONS');
+      appendDemoLog('PAD', 'libScePad detected: ' + formatPadName(e.gamepad.id));
+    });
+
+    window.addEventListener('gamepaddisconnected', (e) => {
+      if (e.gamepad.index === activePadIndex) {
+        activePadIndex = null;
+        prevButtons = [];
+        updatePadChip(null);
+      }
+    });
+
+    function pollGamepad() {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      let gp = activePadIndex !== null ? pads[activePadIndex] : null;
+      if (!gp) {
+        for (const p of pads) {
+          if (p && p.connected) {
+            gp = p;
+            activePadIndex = p.index;
+            updatePadChip(gp);
+            break;
+          }
+        }
+      }
+
+      if (gp) {
+        const justPressed = (idx) => !!(gp.buttons[idx]?.pressed && !prevButtons[idx]);
+        const inOverlay = spotlightOverlay?.classList.contains('open') || logOverlay?.classList.contains('open');
+
+        if (justPressed(9)) triggerAction('logs');          // OPTIONS
+        else if (justPressed(1)) triggerAction('back');     // Circle
+        else if (justPressed(2)) triggerAction('self-mute');// Square
+        else if (!inOverlay) {
+          if (justPressed(14)) moveGrid(-1, 0);             // D-Pad Left
+          if (justPressed(15)) moveGrid(1, 0);              // D-Pad Right
+          if (justPressed(12)) moveGrid(0, -1);             // D-Pad Up
+          if (justPressed(13)) moveGrid(0, 1);              // D-Pad Down
+          if (justPressed(4)) triggerAction('vol-down');    // L1
+          if (justPressed(5)) triggerAction('vol-up');      // R1
+          if (justPressed(3)) triggerAction('local-mute');  // Triangle
+          if (justPressed(0)) triggerAction('spotlight');   // Cross
+
+          // Left analog stick navigation with cooldown
+          const now = performance.now();
+          if (now - lastStickMove > 220 && gp.axes && gp.axes.length >= 2) {
+            if (gp.axes[0] < -0.6) { moveGrid(-1, 0); lastStickMove = now; }
+            else if (gp.axes[0] > 0.6) { moveGrid(1, 0); lastStickMove = now; }
+            else if (gp.axes[1] < -0.6) { moveGrid(0, -1); lastStickMove = now; }
+            else if (gp.axes[1] > 0.6) { moveGrid(0, 1); lastStickMove = now; }
+          }
+        }
+
+        prevButtons = gp.buttons.map((b) => b.pressed);
+      }
+
+      requestAnimationFrame(pollGamepad);
+    }
+    if ('getGamepads' in navigator) {
+      requestAnimationFrame(pollGamepad);
+    }
+  </script>
+</body>
+</html>

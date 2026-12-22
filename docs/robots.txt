@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://sedsujim.github.io/PSCordia/sitemap.xml
