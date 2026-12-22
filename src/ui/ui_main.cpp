@@ -1,6 +1,7 @@
 #include "pscordia/core/config.hpp"
 #include "pscordia/core/logger.hpp"
 #include "pscordia/daemon/daemon_runtime.hpp"
+#include "pscordia/discord/remote_auth.hpp"
 #include "pscordia/ipc/ipc_client.hpp"
 #include "pscordia/ipc/ipc_protocol.hpp"
 #include "pscordia/ui/video_decoder_client.hpp"
@@ -84,7 +85,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
     AppConfig localCfg;
     std::string loadedPath;
     std::string cfgErr;
-    loadConfigWithFallback(localCfg, loadedPath, cfgErr);
+    const bool hasValidConfig = loadConfigWithFallback(localCfg, loadedPath, cfgErr);
     Logger::instance().setFilePath(kDefaultUiLogPath, localCfg.logToFile);
 
     Ps4Pad pad;
@@ -101,13 +102,31 @@ int main(int /*argc*/, char* /*argv*/[]) {
     AvatarCache avatarCache;
     avatarCache.start(localCfg.verifyTls);
 
+    RemoteAuthClient remoteAuth;
     DaemonRuntime embeddedDaemon;
     const uint64_t uiStartMs = SDL_GetTicks64();
 
     UiViewState view;
+    view.uiSpanish = (localCfg.uiLanguage == "es");
+    view.autoOpenStage = localCfg.autoOpenStage;
+    view.audioOutputPort = localCfg.audio.outputPort;
+    view.startMuted = localCfg.audio.startMuted;
     bool running = true;
     bool wasConnected = false;
     bool triedDaemonLaunch = false;
+    bool pendingConfigReload = false;
+
+    auto openQrLogin = [&]() {
+        view.showSettingsOverlay = false;
+        view.showLogOverlay = false;
+        view.showStreamOverlay = false;
+        view.showQrLoginOverlay = true;
+        remoteAuth.start(localCfg);
+    };
+
+    if (!hasValidConfig) {
+        openQrLogin();
+    }
 
     while (running) {
         SDL_Event ev;
@@ -131,6 +150,10 @@ int main(int /*argc*/, char* /*argv*/[]) {
         view.daemonIsExternal = view.daemonConnected && !embeddedDaemon.isRunning();
 
         if (view.daemonConnected && !wasConnected) {
+            if (pendingConfigReload) {
+                ipcClient.sendCommand(ipc::makeCmdReloadConfig());
+                pendingConfigReload = false;
+            }
             ipcClient.sendCommand(ipc::makeCmdGetState());
             PSC_LOG_INFO("UI-MAIN", "Sent initial get_state to daemon");
         }
@@ -142,7 +165,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
             if (evName == "state_snapshot") {
                 view.snapshot = ipc::parseStateSnapshot(ipcEv);
                 view.bannerError.clear();
-                if (view.snapshot.voiceStatus == VoiceStatus::Connected) {
+                if (view.snapshot.voiceStatus == VoiceStatus::Connected && view.autoOpenStage) {
                     view.voiceStageMode = true;
                 }
             } else if (evName == "gateway_status") {
@@ -194,7 +217,9 @@ int main(int /*argc*/, char* /*argv*/[]) {
                 view.snapshot.micMuted = ipcEv.value("mic_muted", false);
                 view.snapshot.daveActive = ipcEv.value("dave_active", false);
                 if (prevVs != VoiceStatus::Connected && view.snapshot.voiceStatus == VoiceStatus::Connected) {
-                    view.voiceStageMode = true;
+                    if (view.autoOpenStage) {
+                        view.voiceStageMode = true;
+                    }
                     view.selectedParticipantIdx = 0;
                 } else if (view.snapshot.voiceStatus == VoiceStatus::Disconnected) {
                     view.voiceStageMode = false;
@@ -269,6 +294,47 @@ int main(int /*argc*/, char* /*argv*/[]) {
             view.watchingVideo = false;
         }
 
+        if (view.showQrLoginOverlay) {
+            view.qrAuth = remoteAuth.snapshot();
+            if (view.qrAuth.status == RemoteAuthStatus::Success) {
+                const std::string newTok = remoteAuth.consumeToken();
+                remoteAuth.stop();
+                if (!newTok.empty()) {
+                    AppConfig diskCfg;
+                    std::string diskPath, diskErr;
+                    if (loadConfigWithFallback(diskCfg, diskPath, diskErr)) {
+                        localCfg = diskCfg;
+                        loadedPath = diskPath;
+                    }
+                    localCfg.token = newTok;
+                    localCfg.accountType = AccountType::User;
+                    localCfg.clientBuildNumber = 480000;
+                    localCfg.gatewayUrl = "wss://gateway.discord.gg/?v=9&encoding=json";
+                    localCfg.restBaseUrl = "https://discord.com/api/v9";
+                    localCfg.uiLanguage = view.uiSpanish ? "es" : "en";
+                    localCfg.autoOpenStage = view.autoOpenStage;
+                    localCfg.audio.outputPort = view.audioOutputPort;
+                    localCfg.audio.startMuted = view.startMuted;
+
+                    const std::string targetPath = loadedPath.empty() ? kDefaultConfigPath : loadedPath;
+                    std::string saveErr;
+                    if (saveConfig(targetPath, localCfg, saveErr)) {
+                        PSC_LOG_INFO("UI-MAIN", "Saved Discord QR login token to " + targetPath);
+                        view.bannerError.clear();
+                        view.showQrLoginOverlay = false;
+                        if (view.daemonConnected) {
+                            ipcClient.sendCommand(ipc::makeCmdReloadConfig());
+                        } else {
+                            pendingConfigReload = true;
+                        }
+                    } else {
+                        view.bannerError = saveErr;
+                        view.showQrLoginOverlay = false;
+                    }
+                }
+            }
+        }
+
         // Procesar teclado virtual PS4 si está abierto
         if (ime.isRunning()) {
             std::string composed;
@@ -282,14 +348,96 @@ int main(int /*argc*/, char* /*argv*/[]) {
             const bool inVoiceStage =
                 view.voiceStageMode && (view.snapshot.voiceStatus != VoiceStatus::Disconnected);
 
-            if (pad.justPressed(PadButton::Options) && !view.spotlightMode) {
+            if (pad.justPressed(PadButton::Options) && !view.spotlightMode && !view.showQrLoginOverlay) {
+                view.showSettingsOverlay = false;
                 view.showLogOverlay = !view.showLogOverlay;
                 if (view.showLogOverlay && view.daemonConnected) {
                     ipcClient.sendCommand(ipc::makeCmdGetLogs());
                 }
             }
+            if (pad.justPressed(PadButton::L3) && !view.spotlightMode && !view.showQrLoginOverlay) {
+                view.showLogOverlay = false;
+                view.showStreamOverlay = false;
+                view.showSettingsOverlay = !view.showSettingsOverlay;
+                view.settingsNotice.clear();
+            }
+            if (pad.justPressed(PadButton::R3) && !view.spotlightMode) {
+                if (view.showQrLoginOverlay) {
+                    remoteAuth.stop();
+                    view.showQrLoginOverlay = false;
+                } else {
+                    openQrLogin();
+                }
+            }
 
-            if (view.spotlightMode) {
+            if (view.showQrLoginOverlay) {
+                if (pad.justPressed(PadButton::Circle)) {
+                    remoteAuth.stop();
+                    view.showQrLoginOverlay = false;
+                } else if (pad.justPressed(PadButton::Cross)) {
+                    remoteAuth.start(localCfg);
+                }
+            } else if (view.showSettingsOverlay) {
+                if (pad.justPressed(PadButton::Circle)) {
+                    view.showSettingsOverlay = false;
+                } else if (pad.justPressed(PadButton::Up)) {
+                    view.selectedSettingIdx = (view.selectedSettingIdx + 5) % 6;
+                } else if (pad.justPressed(PadButton::Down)) {
+                    view.selectedSettingIdx = (view.selectedSettingIdx + 1) % 6;
+                } else if (pad.justPressed(PadButton::Left) || pad.justPressed(PadButton::Right) ||
+                           pad.justPressed(PadButton::Cross)) {
+                    const int dir = pad.justPressed(PadButton::Left) ? -1 : 1;
+                    if (view.selectedSettingIdx == 0) {
+                        view.uiSpanish = !view.uiSpanish;
+                        localCfg.uiLanguage = view.uiSpanish ? "es" : "en";
+                    } else if (view.selectedSettingIdx == 1) {
+                        view.autoOpenStage = !view.autoOpenStage;
+                        localCfg.autoOpenStage = view.autoOpenStage;
+                    } else if (view.selectedSettingIdx == 2) {
+                        constexpr AudioOutPortPreference kPorts[4] = {
+                            AudioOutPortPreference::Voice,
+                            AudioOutPortPreference::Main,
+                            AudioOutPortPreference::Bgm,
+                            AudioOutPortPreference::Personal
+                        };
+                        int cur = 0;
+                        for (int pi = 0; pi < 4; ++pi) {
+                            if (kPorts[pi] == view.audioOutputPort) { cur = pi; break; }
+                        }
+                        view.audioOutputPort = kPorts[(cur + dir + 4) % 4];
+                        localCfg.audio.outputPort = view.audioOutputPort;
+                    } else if (view.selectedSettingIdx == 3) {
+                        view.startMuted = !view.startMuted;
+                        localCfg.audio.startMuted = view.startMuted;
+                    } else if (view.selectedSettingIdx == 4 && pad.justPressed(PadButton::Cross)) {
+                        openQrLogin();
+                    } else if (view.selectedSettingIdx == 5 && pad.justPressed(PadButton::Cross)) {
+                        AppConfig diskCfg;
+                        std::string diskPath, diskErr;
+                        if (loadConfigWithFallback(diskCfg, diskPath, diskErr)) {
+                            localCfg = diskCfg;
+                            loadedPath = diskPath;
+                        }
+                        localCfg.uiLanguage = view.uiSpanish ? "es" : "en";
+                        localCfg.autoOpenStage = view.autoOpenStage;
+                        localCfg.audio.outputPort = view.audioOutputPort;
+                        localCfg.audio.startMuted = view.startMuted;
+
+                        const std::string targetPath = loadedPath.empty() ? kDefaultConfigPath : loadedPath;
+                        std::string saveErr;
+                        if (saveConfig(targetPath, localCfg, saveErr)) {
+                            view.settingsNotice = view.uiSpanish
+                                ? "Ajustes guardados y aplicados."
+                                : "Settings saved and applied.";
+                            if (view.daemonConnected) {
+                                ipcClient.sendCommand(ipc::makeCmdReloadConfig());
+                            }
+                        } else {
+                            view.settingsNotice = saveErr;
+                        }
+                    }
+                }
+            } else if (view.spotlightMode) {
                 if (pad.justPressed(PadButton::Circle)) {
                     view.spotlightMode = false;
                 } else if (pad.justPressed(PadButton::Square) && view.daemonConnected) {
@@ -492,7 +640,10 @@ int main(int /*argc*/, char* /*argv*/[]) {
                             view.activePane = UiPane::Messages;
                         }
                     } else if (view.activePane == UiPane::Messages && !view.snapshot.activeChannelId.empty()) {
-                        ime.open(sys.userId(), "PSCordia - Enviar mensaje", "Escribe tu mensaje...", "", 500);
+                        ime.open(sys.userId(),
+                                 view.uiSpanish ? "PSCordia - Enviar mensaje" : "PSCordia - Send Message",
+                                 view.uiSpanish ? "Escribe tu mensaje..." : "Type your message...",
+                                 "", 500);
                     }
                 }
             }
@@ -512,6 +663,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
     }
 
     // Al cerrar la UI, solo desconectamos el socket local; si hay daemon externo, la llamada sigue activa.
+    remoteAuth.stop();
     avatarCache.shutdown();
     videoClient.setActive(false);
     ipcClient.disconnect();

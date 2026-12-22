@@ -6,7 +6,7 @@ namespace {
 
 constexpr const char* kDesktopUserAgent =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    "(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 
 constexpr const char* kBotUserAgent = "DiscordBot (https://github.com/pscordia, 0.1.0)";
 
@@ -81,7 +81,7 @@ nlohmann::json AuthProfile::buildClientPropertiesJson() const {
         {"device", ""},
         {"system_locale", config_.locale},
         {"browser_user_agent", kDesktopUserAgent},
-        {"browser_version", "131.0.0.0"},
+        {"browser_version", "134.0.0.0"},
         {"os_version", "10"},
         {"referrer", ""},
         {"referring_domain", ""},

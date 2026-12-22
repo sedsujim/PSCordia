@@ -306,7 +306,7 @@ void VoiceEngine::gatewayLoop() {
         flushVoiceText();
 
         WsFrame frame;
-        const int rc = vws_.pollFrame(frame, 20);
+        const int rc = vws_.pollFrame(frame, 10);
         if (rc > 0) {
             if (frame.opcode == WsOpcode::Text) {
                 const std::string txt(frame.payload.begin(), frame.payload.end());
@@ -428,6 +428,7 @@ void VoiceEngine::handleVoiceText(const std::string& rawJson) {
             opus_encoder_ctl(enc, OPUS_SET_COMPLEXITY(5));
             opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(1));
             opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(5));
+            opus_encoder_ctl(enc, OPUS_SET_DTX(0));
         }
 
         udpReady_.store(true);
@@ -674,7 +675,6 @@ bool VoiceEngine::encryptAndSendAudio(const uint8_t* opusData, size_t opusLen) {
     rtpHdr[1] = 0x78;
     writeBe16(rtpHdr + 2, rtpSeq_++);
     writeBe32(rtpHdr + 4, rtpTimestamp_);
-    rtpTimestamp_ += Ps4Audio::kOpusFrameSamples;
     writeBe32(rtpHdr + 8, selfSsrc_);
 
     uint8_t nonce[24] {};
@@ -819,8 +819,8 @@ void VoiceEngine::receiveAndDecodeUdp() {
             }
         }
 
-        constexpr size_t kJitterTargetFrames = 3;  // 60 ms pre-buffer
-        constexpr size_t kJitterMaxFrames = 7;     // 140 ms max cap
+        constexpr size_t kJitterTargetFrames = 1;  // 20 ms low-latency pre-buffer
+        constexpr size_t kJitterMaxFrames = 4;     // 80 ms max cap
         if (st.hasLastSeq && seqDiff == 2 && st.frames.size() < kJitterMaxFrames) {
             std::array<int16_t, Ps4Audio::kOpusFrameSamples * 2> fecPcm {};
             const int fecSamples = opus_decode(
@@ -905,7 +905,7 @@ void VoiceEngine::mixAndPushPlaybackTick(int64_t nowMs) {
         }
 
         if (!st.primed) {
-            if (!st.frames.empty() && (nowMs - st.lastPacketMs) >= 40) {
+            if (!st.frames.empty() && (nowMs - st.lastPacketMs) >= 20) {
                 st.primed = true;
             } else {
                 ++it;
@@ -1009,11 +1009,20 @@ void VoiceEngine::mediaLoop() {
 
         for (int m = 0; m < 2 && audio_.readMicFrame48kMono(micPcm); ++m) {
             const bool muted = audio_.isMuted();
-            const bool aboveVad = !muted && (audio_.currentMicRms() >= config_.audio.vadThreshold);
+            float frameRms = 0.0f;
+            if (!muted) {
+                double sumSq = 0.0;
+                for (int i = 0; i < Ps4Audio::kOpusFrameSamples; ++i) {
+                    const double norm = static_cast<double>(micPcm[i]) / 32768.0;
+                    sumSq += norm * norm;
+                }
+                frameRms = static_cast<float>(std::sqrt(sumSq / static_cast<double>(Ps4Audio::kOpusFrameSamples)));
+            }
+            const bool aboveVad = !muted && (frameRms >= config_.audio.vadThreshold);
             if (muted) {
                 vadHangoverFrames = 0;
             } else if (aboveVad) {
-                vadHangoverFrames = 15;
+                vadHangoverFrames = 18;
             } else if (vadHangoverFrames > 0) {
                 --vadHangoverFrames;
             }
@@ -1049,6 +1058,9 @@ void VoiceEngine::mediaLoop() {
                     sendSpeaking(false);
                 }
             }
+            // Always advance RTP timestamp by 960 samples (20 ms) even during silence so
+            // Discord/WebRTC NetEQ jitter buffers on remote peers never stall after pauses.
+            rtpTimestamp_ += Ps4Audio::kOpusFrameSamples;
         }
 
         const int64_t remainingMs = nextMixMs - nowSystemMs();

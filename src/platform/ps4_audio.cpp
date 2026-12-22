@@ -209,6 +209,11 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
                 static_cast<int>(stateVol),
                 static_cast<unsigned long long>(stateFlag));
             PSC_LOG_INFO("AUD", buf);
+            if (stateRc >= 0 && stateOut == 0 &&
+                (portType == static_cast<int32_t>(AudioOutPortPreference::Voice) ||
+                 portType == static_cast<int32_t>(AudioOutPortPreference::Personal))) {
+                PSC_LOG_WARN("AUD", "Audio port opened with state_out=0 (no headset routed?); try switching output_port to MAIN or BGM in Settings.");
+            }
             return true;
         };
 
@@ -314,7 +319,7 @@ bool Ps4Audio::readMicFrame48kMono(int16_t* dst960) {
     if (!dst960) {
         return false;
     }
-    constexpr size_t kMaxMicBacklog = static_cast<size_t>(kOpusFrameSamples) * 3u;
+    constexpr size_t kMaxMicBacklog = static_cast<size_t>(kOpusFrameSamples) * 2u;
     const size_t avail = micRing_->availableRead();
     if (avail > kMaxMicBacklog) {
         micRing_->discard(avail - static_cast<size_t>(kOpusFrameSamples));
@@ -421,8 +426,8 @@ void Ps4Audio::playbackLoop() {
 
     while (running_.load(std::memory_order_relaxed)) {
         constexpr size_t stereoCount = static_cast<size_t>(kHwGrainSamples) * 2;
-        constexpr size_t kMaxPlayBacklog = static_cast<size_t>(kOpusFrameSamples) * 2u * 7u;
-        constexpr size_t kTargetPlayBacklog = static_cast<size_t>(kOpusFrameSamples) * 2u * 3u;
+        constexpr size_t kMaxPlayBacklog = static_cast<size_t>(kOpusFrameSamples) * 2u * 3u;
+        constexpr size_t kTargetPlayBacklog = static_cast<size_t>(kOpusFrameSamples) * 2u * 1u;
         const size_t avail = playbackRing_->availableRead();
         if (avail > kMaxPlayBacklog) {
             playbackRing_->discard(avail - kTargetPlayBacklog);

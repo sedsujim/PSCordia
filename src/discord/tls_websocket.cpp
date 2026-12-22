@@ -19,6 +19,7 @@
 #include <fstream>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -99,6 +100,8 @@ bool connectTcpIpv4(const std::string& host,
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
         if (connect(fd, cur->ai_addr, cur->ai_addrlen) == 0) {
+            int nodelay = 1;
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
             char ipBuf[INET_ADDRSTRLEN] {};
             const auto* sin = reinterpret_cast<const sockaddr_in*>(cur->ai_addr);
             if (inet_ntop(AF_INET, &sin->sin_addr, ipBuf, sizeof(ipBuf))) {
@@ -297,8 +300,11 @@ bool TlsWebSocket::connect(const std::string& wssUrl,
         "Upgrade: websocket\r\n"
         "Connection: Upgrade\r\n"
         "Sec-WebSocket-Key: " + wsKey + "\r\n"
-        "Sec-WebSocket-Version: 13\r\n"
-        "User-Agent: " + userAgent + "\r\n\r\n";
+        "Sec-WebSocket-Version: 13\r\n";
+    if (host.find("discord.gg") != std::string::npos || host.find("discord.com") != std::string::npos) {
+        req += "Origin: https://discord.com\r\n";
+    }
+    req += "User-Agent: " + userAgent + "\r\n\r\n";
 
     if (!sendAll(reinterpret_cast<const uint8_t*>(req.data()), req.size())) {
         outError = "Error enviando HTTP Upgrade WebSocket";

@@ -33,6 +33,11 @@ void GatewayClient::stop() {
     }
 }
 
+void GatewayClient::updateConfig(const AppConfig& config) {
+    config_ = config;
+    auth_ = AuthProfile(config_);
+}
+
 void GatewayClient::enqueueOutbound(const std::string& jsonText) {
     std::lock_guard<std::mutex> lock(txMutex_);
     txQueue_.push_back(jsonText);
@@ -184,6 +189,9 @@ void GatewayClient::runLoop() {
 
             PSC_LOG_INFO("GW", "Connected to Discord Gateway v10");
 
+            int lastCloseCode = 0;
+            std::string lastCloseReason;
+
             while (running_.load(std::memory_order_relaxed) && ws_.isConnected()) {
                 flushOutbound();
 
@@ -196,7 +204,9 @@ void GatewayClient::runLoop() {
                         identified = true;
                     }
                 } else if (rc < 0) {
-                    PSC_LOG_WARN("GW", "Gateway closed (code=" + std::to_string(frame.closeCode) + " " + frame.closeReason + ")");
+                    lastCloseCode = frame.closeCode;
+                    lastCloseReason = frame.closeReason;
+                    PSC_LOG_WARN("GW", "Gateway closed (code=" + std::to_string(lastCloseCode) + " " + lastCloseReason + ")");
                     break;
                 }
 
@@ -218,6 +228,22 @@ void GatewayClient::runLoop() {
             }
 
             ws_.close(1000);
+            const bool fatalClose = (lastCloseCode == 4004) ||
+                                    (lastCloseCode >= 4010 && lastCloseCode <= 4014);
+            if (fatalClose) {
+                const std::string errMsg = (lastCloseCode == 4004)
+                    ? "Discord 4004: Token invalid or revoked. Update config.json & reload/reboot."
+                    : ("Discord fatal gateway close (" + std::to_string(lastCloseCode) + "): " + lastCloseReason);
+                PSC_LOG_ERROR("GW", errMsg + " (stopping reconnect loop)");
+                if (callbacks_.onStatus) {
+                    callbacks_.onStatus(ConnectionStatus::Error);
+                }
+                if (callbacks_.onError) {
+                    callbacks_.onError(errMsg);
+                }
+                running_.store(false);
+                break;
+            }
             if (running_.load()) {
                 if (callbacks_.onStatus) {
                     callbacks_.onStatus(ConnectionStatus::Reconnecting);

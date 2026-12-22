@@ -28,10 +28,12 @@ struct AudioConfig {
 struct AppConfig {
     std::string token;
     AccountType accountType = AccountType::User;
-    int clientBuildNumber = 350000;
-    std::string locale = "es-ES";
-    std::string gatewayUrl = "wss://gateway.discord.gg/?v=10&encoding=json";
-    std::string restBaseUrl = "https://discord.com/api/v10";
+    int clientBuildNumber = 480000;
+    std::string locale = "en-US";
+    std::string uiLanguage = "en";
+    bool autoOpenStage = true;
+    std::string gatewayUrl = "wss://gateway.discord.gg/?v=9&encoding=json";
+    std::string restBaseUrl = "https://discord.com/api/v9";
     uint16_t ipcPort = 41907;
     bool verifyTls = true;
     bool logToFile = true;
@@ -49,8 +51,10 @@ constexpr const char* kDefaultLogoBmpPath = "/app0/assets/logo.bmp";
 constexpr const char* kDefaultDaemonLogPath = "/data/pscordia/pscordiad.log";
 constexpr const char* kDefaultUiLogPath = "/data/pscordia/pscordia_ui.log";
 
+const char* audioOutPortToString(AudioOutPortPreference port);
 bool loadConfig(const std::string& path, AppConfig& outConfig, std::string& outError);
 bool loadConfigWithFallback(AppConfig& outConfig, std::string& outLoadedPath, std::string& outError);
+bool saveConfig(const std::string& path, const AppConfig& config, std::string& outError);
 bool ensureDataDirectory(const std::string& dirPath);
 std::string resolveCaBundlePath();
 

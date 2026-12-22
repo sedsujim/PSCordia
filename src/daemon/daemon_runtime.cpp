@@ -630,12 +630,26 @@ void DaemonRuntime::runLoop() {
                 AppConfig newCfg;
                 std::string path, err;
                 if (loadConfigWithFallback(newCfg, path, err)) {
+                    const bool audioPortChanged = (newCfg.audio.outputPort != config.audio.outputPort);
+                    const bool tokenChanged = (newCfg.token != config.token ||
+                                               newCfg.accountType != config.accountType ||
+                                               newCfg.gatewayUrl != config.gatewayUrl);
                     config = newCfg;
+                    if (manageAudio_ && audioPortChanged) {
+                        PSC_LOG_INFO("DAEMON", std::string("Re-opening Ps4Audio for port=") +
+                                     audioOutPortToString(config.audio.outputPort));
+                        audio->shutdown();
+                        audio->init(userId_, config.audio);
+                    }
                     rest->updateConfig(config);
                     voice->updateConfig(config);
                     stream->updateConfig(config);
-                    gateway->stop();
-                    gateway->start(wireGatewayCallbacks());
+                    gateway->updateConfig(config);
+                    if (tokenChanged || state.gatewayStatus == ConnectionStatus::Error ||
+                        state.gatewayStatus == ConnectionStatus::Disconnected) {
+                        gateway->stop();
+                        gateway->start(wireGatewayCallbacks());
+                    }
                     std::lock_guard<std::mutex> lk(stateMutex);
                     state.configLoaded = true;
                     state.configError.clear();

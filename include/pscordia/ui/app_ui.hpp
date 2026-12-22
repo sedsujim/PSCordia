@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pscordia/core/config.hpp"
+#include "pscordia/discord/remote_auth.hpp"
 #include "pscordia/ipc/ipc_protocol.hpp"
 #include "pscordia/ipc/video_frame_bridge.hpp"
 #include "pscordia/ui/avatar_cache.hpp"
@@ -26,6 +28,15 @@ struct UiViewState {
     int messageScrollOffset = 0;
     bool showLogOverlay = false;
     bool showStreamOverlay = false;
+    bool showSettingsOverlay = false;
+    bool showQrLoginOverlay = false;
+    RemoteAuthSnapshot qrAuth;
+    int selectedSettingIdx = 0;
+    bool uiSpanish = false;
+    bool autoOpenStage = true;
+    AudioOutPortPreference audioOutputPort = AudioOutPortPreference::Voice;
+    bool startMuted = false;
+    std::string settingsNotice;
     bool voiceStageMode = false;
     bool spotlightMode = false;
     int selectedStreamIdx = 0;
@@ -61,9 +72,13 @@ private:
     void drawOutline(int x, int y, int w, int h, SDL_Color color);
     void drawThickOutline(int x, int y, int w, int h, int thickness, SDL_Color color);
     void drawFilledCircle(int cx, int cy, int radius, SDL_Color color);
+    void drawBadge(int x, int y, int w, int h, SDL_Color bg, SDL_Color border,
+                   const std::string& label, SDL_Color fg);
     void drawText(const std::string& text, int x, int y, SDL_Color color, TTF_Font* font, int maxW = 0);
     void renderSpotlight(const UiViewState& state);
     void renderVoiceStageGrid(const UiViewState& state, const AvatarCache* avatars);
+    void renderSettingsOverlay(const UiViewState& state);
+    void renderQrLoginOverlay(const UiViewState& state);
     void renderOverlays(const UiViewState& state);
 
     SDL_Window* window_ = nullptr;

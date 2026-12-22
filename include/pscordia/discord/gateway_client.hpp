@@ -59,6 +59,7 @@ public:
 
     void start(GatewayCallbacks callbacks);
     void stop();
+    void updateConfig(const AppConfig& config);
 
     void sendVoiceStateUpdate(const std::string& guildId,
                               const std::string& channelId,

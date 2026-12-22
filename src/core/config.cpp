@@ -29,6 +29,16 @@ AudioOutPortPreference parseOutputPort(const std::string& s) {
 
 }  // namespace
 
+const char* audioOutPortToString(AudioOutPortPreference port) {
+    switch (port) {
+        case AudioOutPortPreference::Main:     return "main";
+        case AudioOutPortPreference::Bgm:      return "bgm";
+        case AudioOutPortPreference::Voice:    return "voice";
+        case AudioOutPortPreference::Personal: return "personal";
+    }
+    return "voice";
+}
+
 bool ensureDataDirectory(const std::string& dirPath) {
     struct stat st {};
     if (stat(dirPath.c_str(), &st) == 0) {
@@ -93,10 +103,34 @@ bool loadConfig(const std::string& path, AppConfig& outConfig, std::string& outE
         return false;
     }
 
-    outConfig.clientBuildNumber = j.value("client_build_number", 350000);
-    outConfig.locale = j.value("locale", "es-ES");
-    outConfig.gatewayUrl = j.value("gateway_url", "wss://gateway.discord.gg/?v=10&encoding=json");
-    outConfig.restBaseUrl = j.value("rest_base_url", "https://discord.com/api/v10");
+    outConfig.clientBuildNumber = j.value("client_build_number", 480000);
+    if (outConfig.accountType == AccountType::User && outConfig.clientBuildNumber < 420000) {
+        outConfig.clientBuildNumber = 480000;
+    }
+    outConfig.locale = j.value("locale", "en-US");
+    if (j.contains("ui_language") && j["ui_language"].is_string()) {
+        const std::string lang = j["ui_language"].get<std::string>();
+        outConfig.uiLanguage = (lang == "es" || lang == "ES" || lang == "es-ES") ? "es" : "en";
+    } else {
+        outConfig.uiLanguage = (outConfig.locale.rfind("es", 0) == 0) ? "es" : "en";
+    }
+    outConfig.autoOpenStage = j.value("auto_open_stage", true);
+    const std::string defaultGw = (outConfig.accountType == AccountType::Bot)
+        ? "wss://gateway.discord.gg/?v=10&encoding=json"
+        : "wss://gateway.discord.gg/?v=9&encoding=json";
+    const std::string defaultRest = (outConfig.accountType == AccountType::Bot)
+        ? "https://discord.com/api/v10"
+        : "https://discord.com/api/v9";
+    outConfig.gatewayUrl = j.value("gateway_url", defaultGw);
+    outConfig.restBaseUrl = j.value("rest_base_url", defaultRest);
+    if (outConfig.accountType == AccountType::User &&
+        outConfig.gatewayUrl == "wss://gateway.discord.gg/?v=10&encoding=json") {
+        outConfig.gatewayUrl = "wss://gateway.discord.gg/?v=9&encoding=json";
+    }
+    if (outConfig.accountType == AccountType::User &&
+        outConfig.restBaseUrl == "https://discord.com/api/v10") {
+        outConfig.restBaseUrl = "https://discord.com/api/v9";
+    }
     outConfig.ipcPort = static_cast<uint16_t>(j.value("ipc_port", 41907));
     outConfig.verifyTls = j.value("verify_tls", true);
     outConfig.logToFile = j.value("log_to_file", true);
@@ -129,6 +163,47 @@ bool loadConfigWithFallback(AppConfig& outConfig, std::string& outLoadedPath, st
     }
     outLoadedPath = kDefaultConfigPath;
     return loadConfig(kDefaultConfigPath, outConfig, outError);
+}
+
+bool saveConfig(const std::string& path, const AppConfig& config, std::string& outError) {
+    outError.clear();
+    const auto slash = path.find_last_of('/');
+    if (slash != std::string::npos && slash > 0) {
+        ensureDataDirectory(path.substr(0, slash));
+    }
+
+    nlohmann::json j = {
+        {"token", config.token},
+        {"account_type", config.accountType == AccountType::Bot ? "bot" : "user"},
+        {"client_build_number", config.clientBuildNumber},
+        {"locale", config.locale},
+        {"ui_language", config.uiLanguage == "es" ? "es" : "en"},
+        {"auto_open_stage", config.autoOpenStage},
+        {"gateway_url", config.gatewayUrl},
+        {"rest_base_url", config.restBaseUrl},
+        {"ipc_port", config.ipcPort},
+        {"verify_tls", config.verifyTls},
+        {"log_to_file", config.logToFile},
+        {"audio", {
+            {"output_port", audioOutPortToString(config.audio.outputPort)},
+            {"input_gain", config.audio.inputGain},
+            {"output_volume", config.audio.outputVolume},
+            {"vad_threshold", config.audio.vadThreshold},
+            {"start_muted", config.audio.startMuted}
+        }}
+    };
+
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file.is_open()) {
+        outError = "Could not write " + path;
+        return false;
+    }
+    file << j.dump(2) << "\n";
+    if (!file.good()) {
+        outError = "Write error saving " + path;
+        return false;
+    }
+    return true;
 }
 
 }  // namespace pscordia
