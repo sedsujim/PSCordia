@@ -24,6 +24,7 @@ namespace {
 
 constexpr const char* kRemoteAuthGatewayUrl = "wss://remote-auth-gateway.discord.gg/?v=2";
 constexpr const char* kRemoteAuthLoginUrl = "https://discord.com/api/v9/users/@me/remote-auth/login";
+constexpr const char* kDiscordExperimentsUrl = "https://discord.com/api/v9/experiments";
 
 std::string base64UrlNoPad(const uint8_t* data, size_t len) {
     std::string b64 = AuthProfile::base64Encode(std::string(reinterpret_cast<const char*>(data), len));
@@ -208,30 +209,16 @@ bool exchangeRemoteAuthTicket(const AppConfig& cfg,
         return false;
     }
 
-    const std::string body = nlohmann::json{{"ticket", ticket}}.dump();
-    std::string response;
+    const std::string locale = cfg.locale.empty() ? std::string("en-US") : cfg.locale;
+    const std::string caPath = resolveCaBundlePath();
 
-    curl_slist* headers = nullptr;
-    headers = curl_slist_append(headers, "Content-Type: application/json");
-    headers = curl_slist_append(headers, "Accept: application/json");
-    headers = curl_slist_append(headers, ("User-Agent: " + auth.userAgent()).c_str());
-    headers = curl_slist_append(headers, ("X-Super-Properties: " + auth.superPropertiesBase64()).c_str());
-    headers = curl_slist_append(headers, ("X-Discord-Locale: " + cfg.locale).c_str());
-    headers = curl_slist_append(headers, "Origin: https://discord.com");
-    headers = curl_slist_append(headers, "Referer: https://discord.com/login");
-
-    curl_easy_setopt(curl, CURLOPT_URL, kRemoteAuthLoginUrl);
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_POST, 1L);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+    // Enable libcurl's in-memory cookie jar so __dcfduid / __sdcfduid / _cfuvid from /experiments
+    // are automatically attached to the subsequent POST /users/@me/remote-auth/login request.
+    curl_easy_setopt(curl, CURLOPT_COOKIEFILE, "");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &curlWriteCallback);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-
-    const std::string caPath = resolveCaBundlePath();
     if (cfg.verifyTls && !caPath.empty()) {
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
@@ -240,6 +227,70 @@ bool exchangeRemoteAuthTicket(const AppConfig& cfg,
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
     }
+
+    // Step 1: Pre-flight GET /api/v9/experiments to obtain Discord X-Fingerprint & session cookies.
+    std::string fingerprint;
+    {
+        std::string expResp;
+        curl_slist* expHeaders = nullptr;
+        expHeaders = curl_slist_append(expHeaders, "Accept: */*");
+        expHeaders = curl_slist_append(expHeaders, "Accept-Language: en-US,en;q=0.9");
+        expHeaders = curl_slist_append(expHeaders, ("User-Agent: " + auth.userAgent()).c_str());
+        expHeaders = curl_slist_append(expHeaders, ("X-Super-Properties: " + auth.superPropertiesBase64()).c_str());
+        expHeaders = curl_slist_append(expHeaders, ("X-Discord-Locale: " + locale).c_str());
+        expHeaders = curl_slist_append(expHeaders, "Referer: https://discord.com/login");
+        expHeaders = curl_slist_append(expHeaders, "Sec-Fetch-Dest: empty");
+        expHeaders = curl_slist_append(expHeaders, "Sec-Fetch-Mode: cors");
+        expHeaders = curl_slist_append(expHeaders, "Sec-Fetch-Site: same-origin");
+
+        curl_easy_setopt(curl, CURLOPT_URL, kDiscordExperimentsUrl);
+        curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, expHeaders);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &expResp);
+
+        const CURLcode expRes = curl_easy_perform(curl);
+        long expCode = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &expCode);
+        curl_slist_free_all(expHeaders);
+
+        if (expRes == CURLE_OK && expCode >= 200 && expCode < 300) {
+            try {
+                auto ej = nlohmann::json::parse(expResp);
+                fingerprint = ej.value("fingerprint", "");
+            } catch (...) {
+            }
+        }
+        PSC_LOG_INFO("QRAUTH", "Pre-flight /experiments HTTP " + std::to_string(expCode) +
+                               " fp=" + (fingerprint.empty() ? std::string("none") : std::string("ok")));
+    }
+
+    // Step 2: POST /api/v9/users/@me/remote-auth/login with X-Fingerprint + browser headers + cookies.
+    const std::string body = nlohmann::json{{"ticket", ticket}}.dump();
+    std::string response;
+
+    curl_slist* headers = nullptr;
+    headers = curl_slist_append(headers, "Content-Type: application/json");
+    headers = curl_slist_append(headers, "Accept: */*");
+    headers = curl_slist_append(headers, "Accept-Language: en-US,en;q=0.9");
+    headers = curl_slist_append(headers, ("User-Agent: " + auth.userAgent()).c_str());
+    headers = curl_slist_append(headers, ("X-Super-Properties: " + auth.superPropertiesBase64()).c_str());
+    headers = curl_slist_append(headers, ("X-Discord-Locale: " + locale).c_str());
+    headers = curl_slist_append(headers, "X-Discord-Timezone: UTC");
+    if (!fingerprint.empty()) {
+        headers = curl_slist_append(headers, ("X-Fingerprint: " + fingerprint).c_str());
+    }
+    headers = curl_slist_append(headers, "Origin: https://discord.com");
+    headers = curl_slist_append(headers, "Referer: https://discord.com/login");
+    headers = curl_slist_append(headers, "Sec-Fetch-Dest: empty");
+    headers = curl_slist_append(headers, "Sec-Fetch-Mode: cors");
+    headers = curl_slist_append(headers, "Sec-Fetch-Site: same-origin");
+
+    curl_easy_setopt(curl, CURLOPT_URL, kRemoteAuthLoginUrl);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
 
     const CURLcode res = curl_easy_perform(curl);
     long httpCode = 0;
@@ -252,6 +303,20 @@ bool exchangeRemoteAuthTicket(const AppConfig& cfg,
         return false;
     }
     if (httpCode < 200 || httpCode >= 300) {
+        PSC_LOG_ERROR("QRAUTH", "Ticket exchange HTTP " + std::to_string(httpCode) +
+                                " body=" + response.substr(0, 320));
+        try {
+            auto ej = nlohmann::json::parse(response);
+            if (ej.contains("captcha_key") || ej.contains("captcha_service")) {
+                outError = "Discord required CAPTCHA for QR login on this IP/account. Retry or paste token in /data/pscordia/config.json";
+                return false;
+            }
+            if (ej.contains("message") && ej["message"].is_string() && !ej["message"].get<std::string>().empty()) {
+                outError = "Discord HTTP " + std::to_string(httpCode) + ": " + ej["message"].get<std::string>();
+                return false;
+            }
+        } catch (...) {
+        }
         outError = "Discord ticket exchange HTTP " + std::to_string(httpCode);
         return false;
     }

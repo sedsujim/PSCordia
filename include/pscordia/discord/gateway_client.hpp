@@ -76,7 +76,8 @@ public:
 
 private:
     void runLoop();
-    void handlePayload(const std::string& rawJson);
+    void handlePayload(const std::vector<uint8_t>& rawPayload);
+    void handleLargePayloadSax(const std::vector<uint8_t>& rawPayload);
     void cacheUserProfile(const std::string& uid, const std::string& displayName, const std::string& avatar);
     void cacheMemberObject(const nlohmann::json& memberObj);
     void emitVoiceStates(const std::string& guildId, const nlohmann::json& voiceStates);

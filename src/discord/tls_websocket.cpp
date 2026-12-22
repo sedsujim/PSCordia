@@ -511,34 +511,34 @@ int TlsWebSocket::pollFrame(WsFrame& outFrame, int timeoutMs) {
             return -1;
         }
 
-        std::vector<uint8_t> chunk(static_cast<size_t>(len));
-        if (len > 0 && recvExact(chunk.data(), chunk.size(), 5000) <= 0) {
-            connected_ = false;
-            return -1;
-        }
-
-        if (masked) {
-            for (size_t i = 0; i < chunk.size(); ++i) {
-                chunk[i] ^= maskKey[i & 3];
+        const bool isControl = (op == WsOpcode::Ping || op == WsOpcode::Pong || op == WsOpcode::Close);
+        if (isControl) {
+            std::vector<uint8_t> ctrl(static_cast<size_t>(len));
+            if (len > 0 && recvExact(ctrl.data(), ctrl.size(), 5000) <= 0) {
+                connected_ = false;
+                return -1;
             }
-        }
-
-        if (op == WsOpcode::Ping) {
-            sendRawFrame(WsOpcode::Pong, chunk.data(), chunk.size());
-            if (firstFragment) {
-                return 0;
+            if (masked) {
+                for (size_t i = 0; i < ctrl.size(); ++i) {
+                    ctrl[i] ^= maskKey[i & 3];
+                }
             }
-            continue;
-        }
-        if (op == WsOpcode::Pong) {
-            if (firstFragment) {
-                return 0;
+            if (op == WsOpcode::Ping) {
+                sendRawFrame(WsOpcode::Pong, ctrl.data(), ctrl.size());
+                if (firstFragment) {
+                    return 0;
+                }
+                continue;
             }
-            continue;
-        }
-        if (op == WsOpcode::Close) {
+            if (op == WsOpcode::Pong) {
+                if (firstFragment) {
+                    return 0;
+                }
+                continue;
+            }
+            // Close frame
             outFrame.opcode = WsOpcode::Close;
-            outFrame.payload = std::move(chunk);
+            outFrame.payload = std::move(ctrl);
             outFrame.closeCode = 0;
             outFrame.closeReason.clear();
             if (outFrame.payload.size() >= 2) {
@@ -554,10 +554,27 @@ int TlsWebSocket::pollFrame(WsFrame& outFrame, int timeoutMs) {
             return -1;
         }
 
+        if (assembled.size() + static_cast<size_t>(len) > 16u * 1024u * 1024u) {
+            connected_ = false;
+            return -1;
+        }
+
         if (op != WsOpcode::Continuation) {
             assembledOpcode = op;
         }
-        assembled.insert(assembled.end(), chunk.begin(), chunk.end());
+
+        // Read directly into `assembled` to avoid allocating a duplicate multi-MB chunk buffer.
+        const size_t offset = assembled.size();
+        assembled.resize(offset + static_cast<size_t>(len));
+        if (len > 0 && recvExact(assembled.data() + offset, static_cast<size_t>(len), 5000) <= 0) {
+            connected_ = false;
+            return -1;
+        }
+        if (masked) {
+            for (size_t i = 0; i < static_cast<size_t>(len); ++i) {
+                assembled[offset + i] ^= maskKey[i & 3];
+            }
+        }
         firstFragment = false;
 
         if (fin) {

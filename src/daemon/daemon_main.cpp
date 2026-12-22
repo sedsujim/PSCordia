@@ -109,29 +109,43 @@ int32_t __real_sceKernelReserveVirtualRange(void** addr, size_t len, int32_t fla
 int32_t __real_sceKernelMapNamedSystemFlexibleMemory(void** addr, size_t len, int32_t prot, int32_t flags, const char* name);
 void* __real_sceLibcMspaceCreate(const char* name, void* base, size_t capacity, uint32_t flag);
 
+static size_t gDaemonReservedSize = 0;
 static size_t gDaemonMappedHeapSize = 0;
 static constexpr size_t kPacbrewDefaultHeap = 0xA0000000u;  // 2.5 GB hardcoded in PacBrew malloc_init
-static constexpr size_t kDaemonReserveSize  = 12u * 1024u * 1024u;  // 12 MB safe for PS4 gdd daemon FMEM
+static constexpr size_t kDaemonHeapCandidates[] = {
+    24u * 1024u * 1024u,
+    20u * 1024u * 1024u,
+    16u * 1024u * 1024u,
+    12u * 1024u * 1024u,
+    8u * 1024u * 1024u,
+    6u * 1024u * 1024u,
+    4u * 1024u * 1024u
+};
 
 int32_t __wrap_sceKernelReserveVirtualRange(void** addr, size_t len, int32_t flags, size_t alignment) {
     if (len >= kPacbrewDefaultHeap) {
-        const int32_t rc = __real_sceKernelReserveVirtualRange(addr, kDaemonReserveSize, flags, alignment);
-        appendBootHex("reserve_rc=", static_cast<uint32_t>(rc));
-        return rc;
+        int32_t lastRc = -1;
+        for (size_t sz : kDaemonHeapCandidates) {
+            lastRc = __real_sceKernelReserveVirtualRange(addr, sz, flags, alignment);
+            if (lastRc == 0) {
+                gDaemonReservedSize = sz;
+                appendBootHex("reserve_sz=", sz);
+                return 0;
+            }
+            appendBootHex("reserve_fail=", static_cast<uint32_t>(lastRc));
+        }
+        return lastRc;
     }
     return __real_sceKernelReserveVirtualRange(addr, len, flags, alignment);
 }
 
 int32_t __wrap_sceKernelMapNamedSystemFlexibleMemory(void** addr, size_t len, int32_t prot, int32_t flags, const char* name) {
     if (len >= kPacbrewDefaultHeap) {
-        static constexpr size_t kTrySizes[] = {
-            12u * 1024u * 1024u,
-            8u * 1024u * 1024u,
-            6u * 1024u * 1024u,
-            4u * 1024u * 1024u
-        };
         int32_t lastRc = -1;
-        for (size_t sz : kTrySizes) {
+        for (size_t sz : kDaemonHeapCandidates) {
+            if (gDaemonReservedSize > 0 && sz > gDaemonReservedSize) {
+                continue;
+            }
             lastRc = __real_sceKernelMapNamedSystemFlexibleMemory(addr, sz, prot, flags, name);
             if (lastRc == 0) {
                 gDaemonMappedHeapSize = sz;

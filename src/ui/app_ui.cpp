@@ -939,7 +939,9 @@ void AppUi::render(const UiViewState& state, const AvatarCache* avatars) {
     }
 
     int gy = kTop + 52;
-    for (size_t i = 0; i < snap.guilds.size() && gy < kBodyBottom - 54; ++i) {
+    const int maxVisibleGuilds = std::max(1, (kBodyBottom - 54 - gy) / 50);
+    const int guildStart = std::max(0, state.selectedGuildIdx - maxVisibleGuilds + 2);
+    for (size_t i = static_cast<size_t>(guildStart); i < snap.guilds.size() && gy < kBodyBottom - 54; ++i) {
         const bool isSel = (static_cast<int>(i) == state.selectedGuildIdx);
         const bool isActive = (snap.guilds[i].id == snap.activeGuildId);
         if (isSel && state.activePane == UiPane::Guilds) {
@@ -963,7 +965,9 @@ void AppUi::render(const UiViewState& state, const AvatarCache* avatars) {
     const int kVoiceBoxY = kBodyBottom - kVoiceBoxH - 12;
 
     int cy = kTop + 52;
-    for (size_t i = 0; i < snap.channels.size() && cy < kVoiceBoxY - 46; ++i) {
+    const int maxVisibleChans = std::max(1, (kVoiceBoxY - 46 - cy) / 44);
+    const int chanStart = std::max(0, state.selectedChannelIdx - maxVisibleChans + 2);
+    for (size_t i = static_cast<size_t>(chanStart); i < snap.channels.size() && cy < kVoiceBoxY - 46; ++i) {
         const auto& ch = snap.channels[i];
         const bool isSel = (static_cast<int>(i) == state.selectedChannelIdx);
         const bool isCurrent = (ch.id == snap.activeChannelId || ch.id == snap.voiceChannelId);
