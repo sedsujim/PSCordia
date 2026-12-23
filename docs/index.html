@@ -33,10 +33,10 @@
     "name": "PSCordia",
     "applicationCategory": "CommunicationApplication",
     "operatingSystem": "PlayStation 4 (Orbis OS / GoldHEN)",
-    "softwareVersion": "1.0.0",
+    "softwareVersion": "1.1.3",
     "license": "https://github.com/sedsujim/PSCordia/blob/main/LICENSE",
     "url": "https://sedsujim.github.io/PSCordia/",
-    "downloadUrl": "https://github.com/sedsujim/PSCordia/releases/tag/v1.0.0",
+    "downloadUrl": "https://github.com/sedsujim/PSCordia/releases/latest",
     "codeRepository": "https://github.com/sedsujim/PSCordia",
     "description": "Native C/C++17 Discord client for jailbroken PlayStation 4 (GoldHEN) featuring a background gdd system daemon for DAVE E2EE voice calls while gaming, 1080p SDL2 Voice Stage Grid, 720p30 Watch Stream, and Universal PS4 Game Rich Presence.",
     "offers": {
@@ -1154,7 +1154,7 @@
       <a class="brand" href="#top">
         <img src="icon0.png" alt="PSCordia logo" width="30" height="30" />
         <span>PSCordia</span>
-        <span class="brand-tag">v1.0.0</span>
+        <span class="brand-tag" id="versionBadge">v1.1.3</span>
       </a>
       <div class="nav-links">
         <a href="#features" data-en="Features" data-es="Funciones">Features</a>
@@ -1194,7 +1194,7 @@
 
       <div class="hero-cta">
         <a class="btn btn-primary" href="#install" data-en="Install on PS4" data-es="Instalar en PS4">Install on PS4</a>
-        <a class="btn btn-secondary" href="https://github.com/sedsujim/PSCordia/releases/tag/v1.0.0" target="_blank" rel="noopener" data-en="Download v1.0.0 (.pkg)" data-es="Descargar v1.0.0 (.pkg)">Download v1.0.0 (.pkg)</a>
+        <a class="btn btn-secondary" id="heroDownloadBtn" href="https://github.com/sedsujim/PSCordia/releases/latest" target="_blank" rel="noopener" data-en="Download v1.1.3 (.pkg)" data-es="Descargar v1.1.3 (.pkg)">Download v1.1.3 (.pkg)</a>
         <a class="btn btn-secondary" href="https://github.com/sedsujim/PSCordia" target="_blank" rel="noopener" data-en="Source Code" data-es="Código Fuente">Source Code</a>
       </div>
 
@@ -1319,8 +1319,8 @@
     <!-- Metrics -->
     <div class="metrics">
       <div class="metric reveal" style="--d:0ms">
-        <div class="metric-val" data-count="12" data-suffix=" MB">12 MB</div>
-        <div class="metric-lbl" data-en="Capped gdd Daemon FMEM Heap" data-es="Límite de heap FMEM del daemon">Capped gdd Daemon FMEM Heap</div>
+        <div class="metric-val" data-count="24" data-suffix=" MB">24 MB</div>
+        <div class="metric-lbl" data-en="Adaptive FMEM Heap + SAX Parser" data-es="Heap FMEM adaptable + Parser SAX">Adaptive FMEM Heap + SAX Parser</div>
       </div>
       <div class="metric reveal" style="--d:70ms">
         <div class="metric-val" data-count="25577" data-comma="true">25,577</div>
@@ -1428,11 +1428,11 @@
             </div>
             <h3>PSCordia-DAVE.pkg</h3>
             <ul class="proc-list">
-              <li>1080p SDL2 + <code class="inline">SDL2_ttf</code> UI (Classic, Stage Grid, Spotlight)</li>
+              <li>1080p SDL2 + <code class="inline">SDL2_ttf</code> UI (EN/ES, Stage Grid, Spotlight, Settings)</li>
+              <li>Built-in Wi-Fi QR setup page (<code class="inline">http://&lt;PS4-IP&gt;:8088</code>, zero FTP)</li>
               <li>DualShock 4 (<code class="inline">libScePad</code>) + <code class="inline">libSceImeDialog</code></li>
-              <li>Async circular <code class="inline">AvatarCache</code> (<code class="inline">libcurl</code> + <code class="inline">libpng</code>)</li>
-              <li>FFmpeg H.264 <code class="inline">VideoDecoderClient</code></li>
-              <li>Launches <code class="inline">PSCD00002</code> via <code class="inline">sceSystemServiceLaunchApp</code></li>
+              <li>Async circular <code class="inline">AvatarCache</code> + FFmpeg H.264 <code class="inline">VideoDecoderClient</code></li>
+              <li>Standalone embedded fallback or launches <code class="inline">PSCD00002</code> daemon</li>
             </ul>
           </div>
 
@@ -1452,14 +1452,14 @@
           <div class="proc-card">
             <div class="proc-head">
               <span class="proc-id dmn">PSCD00002 · gdd Daemon</span>
-              <span style="font-size:0.78rem;color:var(--text-muted);">12 MB FMEM Cap</span>
+              <span style="font-size:0.78rem;color:var(--text-muted);">Up to 24 MB FMEM</span>
             </div>
             <h3>pscordiad-DAVE.self</h3>
             <ul class="proc-list">
-              <li><code class="inline">sceSystemServiceRegisterDaemon</code> + <code class="inline">--wrap</code> 12 MB heap cap</li>
-              <li>Discord Gateway v10, REST v10, Voice GW v8 + DAVE E2EE</li>
+              <li><code class="inline">sceSystemServiceRegisterDaemon</code> + adaptive 4–24 MB FMEM cap</li>
+              <li>Zero-DOM SAX Gateway streaming (handles 100+ servers &amp; 8 MB+ READY)</li>
+              <li>Discord Gateway v9/10, Voice GW v8 + DAVE E2EE &amp; low-latency Opus</li>
               <li>Dynamic <code class="inline">libSceAudioOut</code> + <code class="inline">libSceAudioIn</code> PRX loading</li>
-              <li>48 kHz <code class="inline">libopus</code> multi-speaker mixer &amp; stream bridge</li>
               <li><code class="inline">Ps4GameTracker</code> Universal Rich Presence + playtime</li>
             </ul>
           </div>
@@ -1472,8 +1472,8 @@
       <div class="sec-head">
         <div class="sec-eyebrow" data-en="Installation" data-es="Instalación">Installation</div>
         <h2 class="sec-title" data-en="Get running on GoldHEN in minutes" data-es="Instálalo en GoldHEN en pocos minutos">Get running on GoldHEN in minutes</h2>
-        <p class="sec-desc" data-en="Install the prebuilt v1.0.0 release assets on your PS4, or compile from source with Docker or GitHub Actions." data-es="Instala los archivos compilados de v1.0.0 en tu PS4, o compila desde código fuente con Docker o GitHub Actions.">
-          Install the prebuilt v1.0.0 release assets on your PS4, or compile from source with Docker or GitHub Actions.
+        <p class="sec-desc" data-en="Install the latest prebuilt DAVE release assets on your PS4, or compile from source with Docker or GitHub Actions." data-es="Instala la última versión compilada con DAVE en tu PS4, o compila desde código fuente con Docker o GitHub Actions.">
+          Install the latest prebuilt DAVE release assets on your PS4, or compile from source with Docker or GitHub Actions.
         </p>
       </div>
 
@@ -1493,7 +1493,7 @@
                 <h4 data-en="Install the UI package (PSCD00001)" data-es="Instala el .pkg de interfaz (PSCD00001)">Install the UI package (PSCD00001)</h4>
                 <p>
                   <span data-en="Download the latest assets from" data-es="Descarga los archivos desde">Download the latest assets from</span>
-                  <a href="https://github.com/sedsujim/PSCordia/releases/tag/v1.0.0" target="_blank" rel="noopener" style="color:#8cb0ff;text-decoration:underline;">GitHub Releases</a>,
+                  <a href="https://github.com/sedsujim/PSCordia/releases/latest" target="_blank" rel="noopener" style="color:#8cb0ff;text-decoration:underline;">GitHub Releases</a>,
                   <span data-en="copy" data-es="copia">copy</span>
                   <code class="inline">PSCordia-DAVE.pkg</code>
                   <span data-en="to USB or" data-es="por USB o a">to USB or</span>
@@ -1529,13 +1529,11 @@ PSCD00002_param.sfo   -&gt; /system/vsh/app/PSCD00002/sce_sys/param.sfo</pre>
             <div class="step">
               <div class="step-num">3</div>
               <div>
-                <h4 data-en="Configure /data/pscordia/" data-es="Configura /data/pscordia/">Configure /data/pscordia/</h4>
+                <h4 data-en="Sign in via Wi-Fi QR ([R3]) — or manual config.json" data-es="Inicia sesión por Wi-Fi QR ([R3]) — o config.json manual">Sign in via Wi-Fi QR ([R3]) — or manual config.json</h4>
                 <p>
-                  <span data-en="Upload" data-es="Sube">Upload</span>
-                  <code class="inline">detectable_index.txt</code>
-                  <span data-en="(from Releases) to" data-es="(de Releases) a">(from Releases) to</span>
-                  <code class="inline">/data/pscordia/detectable_index.txt</code>
-                  <span data-en="and create" data-es="y crea">and create</span>
+                  <span data-en="Launch PSCordia and press" data-es="Abre PSCordia y pulsa">Launch PSCordia and press</span>
+                  <code class="inline">[R3]</code>
+                  <span data-en="(or open [L3] Settings) to scan the local Wi-Fi QR code from your phone/PC — zero FTP and zero CAPTCHA. Or manually create" data-es="(o abre [L3] Ajustes) para escanear el QR local por Wi-Fi desde tu teléfono/PC — sin FTP ni CAPTCHA. O crea manualmente">(or open [L3] Settings) to scan the local Wi-Fi QR code from your phone/PC — zero FTP and zero CAPTCHA. Or manually create</span>
                   <code class="inline">/data/pscordia/config.json</code>:
                 </p>
                 <div class="code-wrap">
@@ -1722,6 +1720,8 @@ cd PSCordia</pre>
               <tr><td><span class="kbd">△</span></td><td data-en="Mute / unmute microphone" data-es="Silenciar / activar tu micrófono">Mute / unmute microphone</td></tr>
               <tr><td><span class="kbd">□</span></td><td data-en="Toggle Available Streams overlay" data-es="Abrir / cerrar lista de streams disponibles">Toggle Available Streams overlay</td></tr>
               <tr><td><span class="kbd">L2</span></td><td data-en="Switch to Voice Stage Grid (while in voice)" data-es="Ir a Voice Stage Grid (estando en llamada)">Switch to Voice Stage Grid (while in voice)</td></tr>
+              <tr><td><span class="kbd">L3</span></td><td data-en="Open Settings (EN/ES language, Stage Grid, audio port)" data-es="Abrir Ajustes (idioma EN/ES, Stage Grid, puerto de audio)">Open Settings (EN/ES language, Stage Grid, audio port)</td></tr>
+              <tr><td><span class="kbd">R3</span></td><td data-en="Open local Wi-Fi QR setup page (http://&lt;PS4-IP&gt;:8088)" data-es="Abrir configuración QR por Wi-Fi local (http://&lt;IP-PS4&gt;:8088)">Open local Wi-Fi QR setup page (http://&lt;PS4-IP&gt;:8088)</td></tr>
               <tr><td><span class="kbd">○</span></td><td data-en="Leave voice channel" data-es="Salir del canal de voz">Leave voice channel</td></tr>
               <tr><td><span class="kbd">OPTIONS</span></td><td data-en="Toggle daemon log viewer" data-es="Mostrar / ocultar logs del daemon">Toggle daemon log viewer</td></tr>
             </tbody>
@@ -1817,6 +1817,25 @@ cd PSCordia</pre>
     langBtns.forEach((btn) => {
       btn.addEventListener('click', () => setLang(btn.getAttribute('data-lang')));
     });
+
+    // Auto-sync version badge & download button with latest GitHub Release
+    fetch('https://api.github.com/repos/sedsujim/PSCordia/releases/latest')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((rel) => {
+        if (!rel || !rel.tag_name) return;
+        const tag = rel.tag_name;
+        const badge = document.getElementById('versionBadge');
+        if (badge) badge.textContent = tag;
+        const dl = document.getElementById('heroDownloadBtn');
+        if (dl) {
+          dl.href = rel.html_url || 'https://github.com/sedsujim/PSCordia/releases/latest';
+          dl.setAttribute('data-en', 'Download ' + tag + ' (.pkg)');
+          dl.setAttribute('data-es', 'Descargar ' + tag + ' (.pkg)');
+          const curLang = document.documentElement.lang === 'es' ? 'es' : 'en';
+          dl.textContent = dl.getAttribute('data-' + curLang);
+        }
+      })
+      .catch(() => {});
 
     // Scroll progress bar & active nav link
     const progressEl = document.getElementById('scrollProgress');
