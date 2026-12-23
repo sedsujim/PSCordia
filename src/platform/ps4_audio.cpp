@@ -26,7 +26,6 @@ struct DynamicAudioApi {
     using AudioOutSetVolFn = int32_t (*)(int32_t, int32_t, int32_t*);
     using AudioOutOutputFn = int32_t (*)(int32_t, const void*);
     using AudioOutCloseFn = int32_t (*)(int32_t);
-    using AudioOutGetPortStateFn = int32_t (*)(int32_t, void*);
 
     using AudioInInitFn = int32_t (*)(void);
     using AudioInOpenFn = int32_t (*)(int32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
@@ -38,7 +37,6 @@ struct DynamicAudioApi {
     AudioOutSetVolFn outSetVolume = nullptr;
     AudioOutOutputFn outOutput = nullptr;
     AudioOutCloseFn outClose = nullptr;
-    AudioOutGetPortStateFn outGetPortState = nullptr;
 
     AudioInInitFn inInit = nullptr;
     AudioInOpenFn inOpen = nullptr;
@@ -67,7 +65,6 @@ struct DynamicAudioApi {
                 outSetVolume = reinterpret_cast<AudioOutSetVolFn>(resolveOut("sceAudioOutSetVolume"));
                 outOutput = reinterpret_cast<AudioOutOutputFn>(resolveOut("sceAudioOutOutput"));
                 outClose = reinterpret_cast<AudioOutCloseFn>(resolveOut("sceAudioOutClose"));
-                outGetPortState = reinterpret_cast<AudioOutGetPortStateFn>(resolveOut("sceAudioOutGetPortState"));
                 loadedOut = (outInit && outOpen && outSetVolume && outOutput && outClose);
                 PSC_LOG_INFO("AUD", std::string("libSceAudioOut.sprx mod=") + std::to_string(outMod) +
                              " resolved=" + (loadedOut ? "1" : "0"));
@@ -178,42 +175,16 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
             const int32_t volRc = gAudioApi.outSetVolume(outHandle_, 0x3, vols);
             spkOpen_.store(true);
 
-            uint16_t stateOut = 0;
-            uint8_t stateCh = 0;
-            int16_t stateVol = -1;
-            uint64_t stateFlag = 0;
-            int32_t stateRc = -1;
-            if (gAudioApi.outGetPortState) {
-                OrbisAudioOutPostState st {};
-                stateRc = gAudioApi.outGetPortState(outHandle_, &st);
-                if (stateRc >= 0) {
-                    stateOut = st.output;
-                    stateCh = st.channel;
-                    stateVol = st.volume;
-                    stateFlag = st.flag;
-                }
-            }
-
-            char buf[192];
+            char buf[160];
             std::snprintf(
                 buf,
                 sizeof(buf),
-                "libSceAudioOut opened (handle=%d user=0x%X port_type=%d volRc=0x%X stateRc=0x%X state_out=%u state_ch=%u state_vol=%d state_flag=0x%llX)",
+                "libSceAudioOut opened (handle=%d user=0x%X port_type=%d volRc=0x%X)",
                 outHandle_,
                 static_cast<unsigned>(targetUserId),
                 portType,
-                static_cast<unsigned>(volRc),
-                static_cast<unsigned>(stateRc),
-                static_cast<unsigned>(stateOut),
-                static_cast<unsigned>(stateCh),
-                static_cast<int>(stateVol),
-                static_cast<unsigned long long>(stateFlag));
+                static_cast<unsigned>(volRc));
             PSC_LOG_INFO("AUD", buf);
-            if (stateRc >= 0 && stateOut == 0 &&
-                (portType == static_cast<int32_t>(AudioOutPortPreference::Voice) ||
-                 portType == static_cast<int32_t>(AudioOutPortPreference::Personal))) {
-                PSC_LOG_WARN("AUD", "Audio port opened with state_out=0 (no headset routed?); try switching output_port to MAIN or BGM in Settings.");
-            }
             return true;
         };
 
@@ -519,30 +490,16 @@ void Ps4Audio::playbackLoop() {
             const bool periodic = (voiceGrains > 0 && (voiceGrains % 1000ULL) == 0ULL && grainPeak > 0);
             const bool newErr = (outRc < 0 && outRc != lastOutRc);
             if (firstNonZero || periodic || newErr) {
-                uint16_t stateOut = 0;
-                int16_t stateVol = -1;
-                uint64_t stateFlag = 0;
-                if (gAudioApi.outGetPortState) {
-                    OrbisAudioOutPostState st {};
-                    if (gAudioApi.outGetPortState(outHandle_, &st) >= 0) {
-                        stateOut = st.output;
-                        stateVol = st.volume;
-                        stateFlag = st.flag;
-                    }
-                }
-                char buf[224];
+                char buf[160];
                 std::snprintf(
                     buf,
                     sizeof(buf),
-                    "playback stats: handle=%d voice=%llu empty=%llu peak=%d outRc=0x%08X state_out=%u state_vol=%d state_flag=0x%llX",
+                    "playback stats: handle=%d voice=%llu empty=%llu peak=%d outRc=0x%08X",
                     outHandle_,
                     static_cast<unsigned long long>(voiceGrains),
                     static_cast<unsigned long long>(emptyGrains),
                     periodMaxPeak,
-                    static_cast<unsigned>(outRc),
-                    static_cast<unsigned>(stateOut),
-                    static_cast<int>(stateVol),
-                    static_cast<unsigned long long>(stateFlag));
+                    static_cast<unsigned>(outRc));
                 PSC_LOG_INFO("AUD", buf);
                 periodMaxPeak = 0;
             }

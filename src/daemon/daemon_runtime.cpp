@@ -86,7 +86,13 @@ void DaemonRuntime::runLoop() {
     PSC_LOG_INFO("DAEMON", "[3/8] Ps4Audio::init");
     auto audio = std::make_unique<Ps4Audio>();
     if (manageAudio_) {
-        audio->init(userId_, config.audio);
+        AudioConfig initAudioCfg = config.audio;
+        // In sandboxed embedded mode (PKG-only without PSCD00002), MAIN (0xFF) is universally
+        // supported across FW 9.00/10.01/11.00/12.52 without requiring VSH VOICE permissions.
+        if (isEmbedded_ && !configOk) {
+            initAudioCfg.outputPort = AudioOutPortPreference::Main;
+        }
+        audio->init(userId_, initAudioCfg);
     }
 
     PSC_LOG_INFO("DAEMON", "[4/8] Creating RestClient");

@@ -16,6 +16,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#ifdef __PS4__
+#include <orbis/NetCtl.h>
+#endif
+
 namespace pscordia {
 
 namespace {
@@ -23,6 +27,15 @@ namespace {
 constexpr uint16_t kSetupPorts[] = { 8088, 8089, 8090 };
 
 std::string detectLocalLanIp() {
+#ifdef __PS4__
+    OrbisNetCtlInfo info {};
+    if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_IP_ADDRESS, &info) == 0) {
+        std::string ip(info.ip_address);
+        if (!ip.empty() && ip != "0.0.0.0" && ip.rfind("127.", 0) != 0) {
+            return ip;
+        }
+    }
+#endif
     const int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) {
         return {};
