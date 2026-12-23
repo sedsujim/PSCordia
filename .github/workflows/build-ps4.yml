@@ -5,6 +5,8 @@ on:
     branches:
       - main
       - master
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       with_dave:
@@ -12,6 +14,9 @@ on:
         required: false
         default: false
         type: boolean
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -28,7 +33,7 @@ jobs:
         id: vars
         shell: bash
         run: |
-          if [[ "${{ inputs.with_dave }}" == "true" ]]; then
+          if [[ "${{ inputs.with_dave }}" == "true" || "${{ github.ref_type }}" == "tag" ]]; then
             echo "target=with-dave" >> "$GITHUB_OUTPUT"
             echo "dave_flag=ON" >> "$GITHUB_OUTPUT"
             echo "suffix=-DAVE" >> "$GITHUB_OUTPUT"
@@ -83,3 +88,19 @@ jobs:
           name: PSCordia-PS4-${{ steps.vars.outputs.target }}
           path: dist/
           if-no-files-found: error
+
+      - name: Publish GitHub Release (on v* tags)
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+          else
+            gh release create "${TAG}" dist/* \
+              --title "PSCordia ${TAG} — Large-Account SAX Fix & Zero-CAPTCHA Wi-Fi QR Setup" \
+              --generate-notes
+          fi

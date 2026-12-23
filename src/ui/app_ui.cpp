@@ -730,22 +730,28 @@ void AppUi::renderQrLoginOverlay(const UiViewState& state) {
         SDL_Rect logoDst { kInfoX, kBoxY + 112, 54, 54 };
         SDL_RenderCopy(renderer_, logoTex_, nullptr, &logoDst);
     }
-    drawText(tr(es, "Sign in with Discord", "Inicia sesion en Discord"),
+    drawText(tr(es, "Sign in via Phone / PC (Wi-Fi)", "Inicia sesion por Telefono / PC (Wi-Fi)"),
              kInfoX + 70, kBoxY + 124, kColText, fontTitle_, kInfoW - 70);
 
-    drawText(tr(es, "No manual token or FTP needed. Creates a clean dedicated session for your PS4.",
-                "Sin tokens manuales ni FTP. Crea una sesion limpia dedicada para tu PS4."),
-             kInfoX, kBoxY + 190, kColMuted, fontRegular_, kInfoW);
+    drawText(tr(es, "No FTP, USB, or CAPTCHA needed. Works from any phone or PC on your home Wi-Fi.",
+                "Sin FTP, USB ni CAPTCHA. Funciona desde cualquier telefono o PC en tu Wi-Fi."),
+             kInfoX, kBoxY + 186, kColMuted, fontRegular_, kInfoW);
 
-    drawRect(kInfoX, kBoxY + 260, kInfoW, 1, kColBorder);
+    drawRect(kInfoX, kBoxY + 252, kInfoW, 1, kColBorder);
 
-    drawText(tr(es, "1. Open the Discord app on your phone.", "1. Abre la app de Discord en tu telefono."),
-             kInfoX, kBoxY + 286, kColText, fontRegular_, kInfoW);
-    drawText(tr(es, "2. Go to Settings -> Scan QR Code.", "2. Ve a Ajustes -> Escanear codigo QR."),
-             kInfoX, kBoxY + 336, kColText, fontRegular_, kInfoW);
-    drawText(tr(es, "3. Scan the code on the left and tap 'Yes, log me in'.",
-                "3. Escanea el codigo y pulsa 'Si, iniciar sesion'."),
-             kInfoX, kBoxY + 386, kColText, fontRegular_, kInfoW);
+    if (!qa.qrUrl.empty()) {
+        drawText(qa.qrUrl, kInfoX, kBoxY + 266, kColAccentText, fontTitle_, kInfoW);
+    }
+
+    drawText(tr(es, "1. Scan the QR code with your phone camera (or open the URL on PC).",
+                "1. Escanea el QR con la camara de tu telefono (o abre el link en tu PC)."),
+             kInfoX, kBoxY + 314, kColText, fontRegular_, kInfoW);
+    drawText(tr(es, "2. Paste your Discord token (quick guide included on the page).",
+                "2. Pega tu token de Discord (incluye guia rapida en la misma pagina)."),
+             kInfoX, kBoxY + 362, kColText, fontRegular_, kInfoW);
+    drawText(tr(es, "3. Tap 'Save & Connect' — PSCordia signs in automatically.",
+                "3. Pulsa 'Guardar y Conectar' — PSCordia inicia sesion automaticamente."),
+             kInfoX, kBoxY + 410, kColText, fontRegular_, kInfoW);
 
     // Live status card
     SDL_Color stBg = kColBlurpleSoft;

@@ -32,12 +32,13 @@ struct RemoteAuthSnapshot {
     std::string scannedUsername;
     std::string statusDetail;
     std::string token;
+    AccountType accountType = AccountType::User;
 };
 
 /**
- * Native Discord Remote Auth v2 client (QR code login) for PS4.
- * Runs inside the UI process using mbedTLS RSA-2048 OAEP-SHA256 + TlsWebSocket + libcurl
- * so the background daemon keeps its strict 12 MB FMEM footprint.
+ * Local Wi-Fi QR Web Setup server for PS4 (http://<PS4-LAN-IP>:8088).
+ * Lets the user scan a QR code on TV (or open the URL on PC/phone on the same Wi-Fi)
+ * to save their Discord token directly into config.json with zero FTP and zero Discord CAPTCHA.
  */
 class RemoteAuthClient {
 public:
@@ -53,6 +54,7 @@ public:
     bool isRunning() const { return running_.load(std::memory_order_relaxed); }
     RemoteAuthSnapshot snapshot() const;
     std::string consumeToken();
+    AccountType consumeAccountType() const;
 
 private:
     void workerLoop(AppConfig baseConfig);
