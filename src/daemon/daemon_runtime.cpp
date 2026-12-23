@@ -415,6 +415,22 @@ void DaemonRuntime::runLoop() {
                 if (isActive) {
                     ipcServer->broadcast(ipc::makeEventChannels(gid, chans));
                 }
+            },
+            [&](const std::string& newToken) {
+                if (newToken.empty() || newToken == config.token) {
+                    return;
+                }
+                PSC_LOG_INFO("DAEMON", "Discord rotated auth_token in READY; updating REST/Voice/Gateway & saving config");
+                config.token = newToken;
+                rest->updateConfig(config);
+                voice->updateConfig(config);
+                stream->updateConfig(config);
+                gateway->updateConfig(config);
+                const std::string savePath = loadedPath.empty() ? kDefaultConfigPath : loadedPath;
+                std::string saveErr;
+                if (!saveConfig(savePath, config, saveErr)) {
+                    PSC_LOG_WARN("DAEMON", "Failed to save rotated auth_token: " + saveErr);
+                }
             }
         };
     };

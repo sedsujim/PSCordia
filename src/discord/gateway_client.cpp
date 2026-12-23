@@ -307,6 +307,7 @@ struct GatewaySaxExtractor {
 
     UserSelf self;
     std::string topGuildId;
+    std::string refreshedAuthToken;
 
     std::vector<Profile> profiles;
     Profile curProfile;
@@ -509,6 +510,8 @@ struct GatewaySaxExtractor {
         } else if (c == Ctx::D) {
             if (curKey == "id") {
                 topGuildId = val;
+            } else if (curKey == "auth_token") {
+                refreshedAuthToken = val;
             }
         } else if (c == Ctx::DUser) {
             if (curKey == "id") self.id = val;
@@ -633,6 +636,9 @@ void GatewayClient::handleLargePayloadSax(const std::vector<uint8_t>& rawPayload
                            " guilds=" + std::to_string(sax.guilds.size()) +
                            " channels=" + std::to_string(totalChans) +
                            " profiles=" + std::to_string(sax.profiles.size()));
+        if (!sax.refreshedAuthToken.empty() && callbacks_.onAuthTokenRefresh) {
+            callbacks_.onAuthTokenRefresh(sax.refreshedAuthToken);
+        }
         if (callbacks_.onStatus) {
             callbacks_.onStatus(ConnectionStatus::Connected);
         }
@@ -823,6 +829,12 @@ void GatewayClient::handlePayload(const std::vector<uint8_t>& rawPayload) {
         }
 
         PSC_LOG_INFO("GW", "READY user=" + self.username + " guilds=" + std::to_string(guilds.size()));
+        if (d.contains("auth_token") && d["auth_token"].is_string()) {
+            const std::string rotated = d["auth_token"].get<std::string>();
+            if (!rotated.empty() && callbacks_.onAuthTokenRefresh) {
+                callbacks_.onAuthTokenRefresh(rotated);
+            }
+        }
         if (callbacks_.onStatus) {
             callbacks_.onStatus(ConnectionStatus::Connected);
         }

@@ -130,7 +130,9 @@ nlohmann::json AuthProfile::buildGatewayIdentifyPayload() const {
         {"op", 2},
         {"d", {
             {"token", config_.token},
-            {"capabilities", 30717},
+            // Omit AUTH_TOKEN_REFRESH (1<<8) & USER_SETTINGS_PROTO (1<<9) so Discord does not
+            // rotate & revoke the user's active browser token on Gateway Identify.
+            {"capabilities", 29949},
             {"properties", buildClientPropertiesJson()},
             {"presence", {
                 {"status", "online"},
