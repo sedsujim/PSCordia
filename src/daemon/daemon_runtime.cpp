@@ -16,11 +16,18 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+
+#ifdef __PS4__
+extern "C" {
+int32_t sceUserServiceGetForegroundUser(int32_t* userId);
+}
+#endif
 
 namespace pscordia {
 
@@ -541,6 +548,23 @@ void DaemonRuntime::runLoop() {
                 const std::string gid = t.cmd.value("guild_id", "");
                 const std::string cid = t.cmd.value("channel_id", "");
                 if (!gid.empty() && !cid.empty()) {
+#ifdef __PS4__
+                    if (manageAudio_) {
+                        int32_t fgUid = 0;
+                        if (sceUserServiceGetForegroundUser(&fgUid) >= 0 && fgUid > 0 && fgUid != userId_) {
+                            char ubuf[96];
+                            std::snprintf(ubuf, sizeof(ubuf),
+                                          "Active PS4 user changed 0x%08X -> 0x%08X; re-opening Ps4Audio",
+                                          static_cast<unsigned>(userId_), static_cast<unsigned>(fgUid));
+                            PSC_LOG_INFO("DAEMON", ubuf);
+                            userId_ = fgUid;
+                            const bool prevMute = audio->isMuted();
+                            audio->shutdown();
+                            audio->init(userId_, config.audio);
+                            audio->setMuted(prevMute);
+                        }
+                    }
+#endif
                     std::string cname = cid;
                     {
                         std::lock_guard<std::mutex> lk(stateMutex);

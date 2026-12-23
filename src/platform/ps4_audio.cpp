@@ -155,13 +155,20 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
         };
 
         auto tryOpenAudioPort = [&](int32_t targetUserId, int32_t portType) -> bool {
-            const int32_t h = gAudioApi.outOpen(
-                targetUserId,
-                portType,
-                0,
-                kHwGrainSamples,
-                kSampleRate,
-                ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
+            constexpr uint32_t kMixToMainAttr = 0x00020000u;
+            uint32_t param = ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO;
+            int32_t h = -1;
+            if (portType == static_cast<int32_t>(AudioOutPortPreference::Personal)) {
+                // Mix PERSONAL port to TV/HDMI main speakers when no headset is connected
+                param = ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO | kMixToMainAttr;
+                h = gAudioApi.outOpen(targetUserId, portType, 0, kHwGrainSamples, kSampleRate, param);
+                if (h < 0) {
+                    param = ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO;
+                    h = gAudioApi.outOpen(targetUserId, portType, 0, kHwGrainSamples, kSampleRate, param);
+                }
+            } else {
+                h = gAudioApi.outOpen(targetUserId, portType, 0, kHwGrainSamples, kSampleRate, param);
+            }
             if (h < 0) {
                 char buf[96];
                 std::snprintf(buf, sizeof(buf), "sceAudioOutOpen(user=0x%X port=%d) failed: 0x%08X",
@@ -175,14 +182,15 @@ bool Ps4Audio::init(int32_t userId, const AudioConfig& cfg) {
             const int32_t volRc = gAudioApi.outSetVolume(outHandle_, 0x3, vols);
             spkOpen_.store(true);
 
-            char buf[160];
+            char buf[180];
             std::snprintf(
                 buf,
                 sizeof(buf),
-                "libSceAudioOut opened (handle=%d user=0x%X port_type=%d volRc=0x%X)",
+                "libSceAudioOut opened (handle=%d user=0x%X port_type=%d param=0x%X volRc=0x%X)",
                 outHandle_,
                 static_cast<unsigned>(targetUserId),
                 portType,
+                static_cast<unsigned>(param),
                 static_cast<unsigned>(volRc));
             PSC_LOG_INFO("AUD", buf);
             return true;

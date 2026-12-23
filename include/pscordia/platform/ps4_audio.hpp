@@ -38,6 +38,7 @@ public:
     float currentMicRms() const { return micRms_.load(std::memory_order_relaxed); }
     bool isMicOpen() const { return micOpen_.load(std::memory_order_relaxed); }
     bool isSpeakerOpen() const { return spkOpen_.load(std::memory_order_relaxed); }
+    int32_t userId() const { return userId_; }
 
 private:
     void captureLoop();
