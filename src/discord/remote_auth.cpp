@@ -77,12 +77,25 @@ void sendHttpResponse(int clientFd, int statusCode, const char* statusText,
         "Connection: close\r\n\r\n" + body;
     size_t sent = 0;
     while (sent < resp.size()) {
-        const ssize_t n = send(clientFd, resp.data() + sent, resp.size() - sent, 0);
-        if (n <= 0) {
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(clientFd, &wfds);
+        timeval tv { 3, 0 };
+        const int r = select(clientFd + 1, nullptr, &wfds, nullptr, &tv);
+        if (r <= 0) {
+            if (r < 0 && errno == EINTR) continue;
             break;
         }
-        sent += static_cast<size_t>(n);
+        const ssize_t n = send(clientFd, resp.data() + sent, resp.size() - sent, 0);
+        if (n > 0) {
+            sent += static_cast<size_t>(n);
+        } else if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+            continue;
+        } else {
+            break;
+        }
     }
+    shutdown(clientFd, SHUT_WR);
 }
 
 bool readHttpRequest(int clientFd, std::string& outRaw) {
@@ -93,8 +106,21 @@ bool readHttpRequest(int clientFd, std::string& outRaw) {
     size_t contentLength = 0;
 
     while (outRaw.size() < 16384) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(clientFd, &rfds);
+        timeval tv { 3, 0 };
+        const int r = select(clientFd + 1, &rfds, nullptr, nullptr, &tv);
+        if (r <= 0) {
+            if (r < 0 && errno == EINTR) continue;
+            break;
+        }
         const ssize_t n = recv(clientFd, buf, sizeof(buf), 0);
-        if (n <= 0) {
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            break;
+        }
+        if (n == 0) {
             break;
         }
         outRaw.append(buf, static_cast<size_t>(n));
@@ -408,6 +434,13 @@ void RemoteAuthClient::workerLoop(AppConfig /*baseConfig*/) {
             const int cliFd = accept(listenFd, reinterpret_cast<sockaddr*>(&cliAddr), &cliLen);
             if (cliFd < 0) {
                 continue;
+            }
+
+            // On FreeBSD / PS4 Orbis, accept() inherits O_NONBLOCK from listenFd!
+            // Clear O_NONBLOCK so blocking/select-guarded HTTP reads & writes never abort with EAGAIN.
+            const int cfl = fcntl(cliFd, F_GETFL, 0);
+            if (cfl >= 0 && (cfl & O_NONBLOCK)) {
+                fcntl(cliFd, F_SETFL, cfl & ~O_NONBLOCK);
             }
 
             timeval ioTv { 3, 0 };
