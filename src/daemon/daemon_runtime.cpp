@@ -479,7 +479,11 @@ void DaemonRuntime::runLoop() {
                     }
                 }
                 if (!ok) {
-                    ok = rest->getGuildChannels(gid, chans, err);
+                    if (gid == "@me") {
+                        ok = rest->getDmChannels(chans, err);
+                    } else {
+                        ok = rest->getGuildChannels(gid, chans, err);
+                    }
                 }
                 if (ok) {
                     {

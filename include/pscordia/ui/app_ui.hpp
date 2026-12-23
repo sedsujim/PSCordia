@@ -23,6 +23,7 @@ struct UiViewState {
     bool daemonIsExternal = false;
     DaemonStateSnapshot snapshot;
     UiPane activePane = UiPane::Guilds;
+    // Rail index 0 = Direct Messages (@me); indices 1..N = snapshot.guilds[0..N-1]
     int selectedGuildIdx = 0;
     int selectedChannelIdx = 0;
     int messageScrollOffset = 0;
@@ -31,6 +32,14 @@ struct UiViewState {
     bool showSettingsOverlay = false;
     bool showQrLoginOverlay = false;
     RemoteAuthSnapshot qrAuth;
+    // Direct Email + Password (+ 2FA) login state inside the login modal (never written to disk)
+    std::string loginEmail;
+    std::string loginPassword;
+    std::string loginMfaTicket;
+    std::string loginStatusText;
+    bool loginStatusIsError = false;
+    bool loginBusy = false;
+
     int selectedSettingIdx = 0;
     bool uiSpanish = false;
     bool autoOpenStage = true;
@@ -69,12 +78,16 @@ public:
 
 private:
     void drawRect(int x, int y, int w, int h, SDL_Color color);
+    void drawRoundedRect(int x, int y, int w, int h, int radius, SDL_Color color);
+    void drawRoundedOutline(int x, int y, int w, int h, int radius, SDL_Color color);
     void drawOutline(int x, int y, int w, int h, SDL_Color color);
     void drawThickOutline(int x, int y, int w, int h, int thickness, SDL_Color color);
     void drawFilledCircle(int cx, int cy, int radius, SDL_Color color);
     void drawBadge(int x, int y, int w, int h, SDL_Color bg, SDL_Color border,
                    const std::string& label, SDL_Color fg);
     void drawText(const std::string& text, int x, int y, SDL_Color color, TTF_Font* font, int maxW = 0);
+    int measureTextWidth(const std::string& text, TTF_Font* font);
+
     void renderSpotlight(const UiViewState& state);
     void renderVoiceStageGrid(const UiViewState& state, const AvatarCache* avatars);
     void renderSettingsOverlay(const UiViewState& state);
@@ -90,6 +103,16 @@ private:
     SDL_Texture* videoTex_ = nullptr;
     int videoTexW_ = 0;
     int videoTexH_ = 0;
+
+    // 60fps UI animation state
+    float animTime_ = 0.0f;
+    float animGuildY_ = 0.0f;
+    float animChanY_ = 0.0f;
+    bool animInitialized_ = false;
+    float smoothMicRms_ = 0.0f;
+    float smoothRxRms_ = 0.0f;
+    float overlayFade_ = 0.0f;
+    bool lastHadOverlay_ = false;
 };
 
 }  // namespace pscordia

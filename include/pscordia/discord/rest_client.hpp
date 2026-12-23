@@ -21,6 +21,7 @@ public:
 
     bool getCurrentUser(UserSelf& outUser, std::string& outError);
     bool getGuilds(std::vector<Guild>& outGuilds, std::string& outError);
+    bool getDmChannels(std::vector<Channel>& outChannels, std::string& outError);
     bool getGuildChannels(const std::string& guildId, std::vector<Channel>& outChannels, std::string& outError);
     bool getChannelMessages(const std::string& channelId,
                             int limit,

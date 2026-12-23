@@ -62,6 +62,18 @@ jobs:
              openorbis-cmake -B build-ps4 -G Ninja -DCMAKE_BUILD_TYPE=Release -DPSCORDIA_ENABLE_DAVE=${{ steps.vars.outputs.dave_flag }} && \
              cmake --build build-ps4 -j\$(nproc)"
 
+          # Patch param.sfo ATTRIBUTE |= 0x2 so Cross (X) confirms & Circle (O) cancels in PS4 IME keyboard
+          SFO_FOUND="$(find build-ps4 -path '*/sce_sys/param.sfo' | head -n 1)"
+          GP4_FOUND="$(find build-ps4 -maxdepth 2 -name '*.gp4' | head -n 1)"
+          if [[ -n "${SFO_FOUND}" && -n "${GP4_FOUND}" ]]; then
+            python3 scripts/patch_sfo_cross_enter.py "${SFO_FOUND}"
+            docker run --rm -v "${{ github.workspace }}:/src" pscordia-builder:ci bash -c \
+              "source /opt/pacbrew/ps4/openorbis/ps4vars.sh && \
+               \"\$OPENORBIS/bin/PkgTool\" pkg_build \"/src/${GP4_FOUND}\" /src/build-ps4"
+          else
+            echo "Warning: could not locate param.sfo or .gp4 for Cross-Enter patch (sfo='${SFO_FOUND}' gp4='${GP4_FOUND}')"
+          fi
+
           mkdir -p dist
           PKG_FOUND="$(find build-ps4 -maxdepth 1 -name '*.pkg' | head -n 1)"
           if [[ -z "${PKG_FOUND}" ]]; then
@@ -107,6 +119,6 @@ jobs:
             gh release upload "${TAG}" dist/* --clobber
           else
             gh release create "${TAG}" dist/* \
-              --title "PSCordia ${TAG} — Large-Account SAX Fix & Zero-CAPTCHA Wi-Fi QR Setup" \
+              --title "PSCordia ${TAG} — 1:1 Discord UI Redesign, DMs, Email/2FA Login & Cross-Enter IME Fix" \
               --generate-notes
           fi

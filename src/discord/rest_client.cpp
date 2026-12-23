@@ -169,6 +169,60 @@ bool RestClient::getGuilds(std::vector<Guild>& outGuilds, std::string& outError)
     }
 }
 
+bool RestClient::getDmChannels(std::vector<Channel>& outChannels, std::string& outError) {
+    std::string body;
+    long code = 0;
+    if (!request("GET", "/users/@me/channels", "", body, code, outError)) {
+        return false;
+    }
+
+    try {
+        auto arr = nlohmann::json::parse(body);
+        if (!arr.is_array()) {
+            outError = "Respuesta inesperada en /users/@me/channels";
+            return false;
+        }
+        outChannels.clear();
+        int idx = 0;
+        for (const auto& item : arr) {
+            if (!item.is_object()) continue;
+            Channel c;
+            c.id = item.value("id", "");
+            c.guildId = "@me";
+            c.type = static_cast<ChannelType>(item.value("type", 1));
+            c.position = idx++;
+            if (item.contains("name") && item["name"].is_string() && !item["name"].get<std::string>().empty()) {
+                c.name = item["name"].get<std::string>();
+            } else if (item.contains("recipients") && item["recipients"].is_array()) {
+                std::string joined;
+                for (const auto& r : item["recipients"]) {
+                    if (!r.is_object()) continue;
+                    std::string rname;
+                    if (r.contains("global_name") && r["global_name"].is_string() && !r["global_name"].get<std::string>().empty()) {
+                        rname = r["global_name"].get<std::string>();
+                    } else {
+                        rname = r.value("username", "");
+                    }
+                    if (!rname.empty()) {
+                        if (!joined.empty()) joined += ", ";
+                        joined += rname;
+                    }
+                }
+                c.name = joined.empty() ? "DM" : joined;
+            } else {
+                c.name = "DM";
+            }
+            if (!c.id.empty() && c.isTextLike()) {
+                outChannels.push_back(std::move(c));
+            }
+        }
+        return true;
+    } catch (const std::exception& ex) {
+        outError = std::string("JSON parse DMs: ") + ex.what();
+        return false;
+    }
+}
+
 bool RestClient::getGuildChannels(const std::string& guildId,
                                   std::vector<Channel>& outChannels,
                                   std::string& outError) {

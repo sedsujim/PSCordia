@@ -1,5 +1,6 @@
 #include "pscordia/discord/remote_auth.hpp"
 #include "pscordia/core/logger.hpp"
+#include "pscordia/discord/auth_profile.hpp"
 #include "pscordia/discord/qrcodegen.hpp"
 
 #include <arpa/inet.h>
@@ -7,6 +8,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <curl/curl.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <nlohmann/json.hpp>
@@ -519,6 +521,191 @@ void RemoteAuthClient::workerLoop(AppConfig /*baseConfig*/) {
         close(listenFd);
     }
     running_.store(false, std::memory_order_relaxed);
+}
+
+namespace {
+
+size_t authCurlWriteCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
+    auto* out = static_cast<std::string*>(userdata);
+    const size_t total = size * nmemb;
+    out->append(ptr, total);
+    return total;
+}
+
+DirectLoginResult performDiscordAuthPost(const AppConfig& baseCfg,
+                                         const char* url,
+                                         const nlohmann::json& payload) {
+    DirectLoginResult result;
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        result.error = "curl_easy_init failed";
+        return result;
+    }
+
+    AppConfig userCfg = baseCfg;
+    userCfg.accountType = AccountType::User;
+    AuthProfile auth(userCfg);
+    const std::string locale = userCfg.locale.empty() ? std::string("en-US") : userCfg.locale;
+    const std::string caPath = resolveCaBundlePath();
+
+    curl_easy_setopt(curl, CURLOPT_COOKIEFILE, "");
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &authCurlWriteCb);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    if (userCfg.verifyTls && !caPath.empty()) {
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+        curl_easy_setopt(curl, CURLOPT_CAINFO, caPath.c_str());
+    } else {
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    }
+
+    // Pre-flight GET /api/v9/experiments for X-Fingerprint + __dcfduid/__sdcfduid cookies
+    std::string fingerprint;
+    {
+        std::string expResp;
+        curl_slist* expHdr = nullptr;
+        expHdr = curl_slist_append(expHdr, "Accept: */*");
+        expHdr = curl_slist_append(expHdr, "Accept-Language: en-US,en;q=0.9");
+        expHdr = curl_slist_append(expHdr, ("User-Agent: " + auth.userAgent()).c_str());
+        expHdr = curl_slist_append(expHdr, ("X-Super-Properties: " + auth.superPropertiesBase64()).c_str());
+        expHdr = curl_slist_append(expHdr, ("X-Discord-Locale: " + locale).c_str());
+        expHdr = curl_slist_append(expHdr, "Referer: https://discord.com/login");
+        expHdr = curl_slist_append(expHdr, "Sec-Fetch-Dest: empty");
+        expHdr = curl_slist_append(expHdr, "Sec-Fetch-Mode: cors");
+        expHdr = curl_slist_append(expHdr, "Sec-Fetch-Site: same-origin");
+
+        curl_easy_setopt(curl, CURLOPT_URL, "https://discord.com/api/v9/experiments");
+        curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, expHdr);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &expResp);
+
+        const CURLcode er = curl_easy_perform(curl);
+        long expCode = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &expCode);
+        curl_slist_free_all(expHdr);
+        if (er == CURLE_OK && expCode >= 200 && expCode < 300) {
+            try {
+                auto ej = nlohmann::json::parse(expResp);
+                fingerprint = ej.value("fingerprint", "");
+            } catch (...) {
+            }
+        }
+    }
+
+    const std::string bodyStr = payload.dump();
+    std::string response;
+    curl_slist* hdr = nullptr;
+    hdr = curl_slist_append(hdr, "Content-Type: application/json");
+    hdr = curl_slist_append(hdr, "Accept: */*");
+    hdr = curl_slist_append(hdr, "Accept-Language: en-US,en;q=0.9");
+    hdr = curl_slist_append(hdr, ("User-Agent: " + auth.userAgent()).c_str());
+    hdr = curl_slist_append(hdr, ("X-Super-Properties: " + auth.superPropertiesBase64()).c_str());
+    hdr = curl_slist_append(hdr, ("X-Discord-Locale: " + locale).c_str());
+    hdr = curl_slist_append(hdr, "X-Discord-Timezone: UTC");
+    if (!fingerprint.empty()) {
+        hdr = curl_slist_append(hdr, ("X-Fingerprint: " + fingerprint).c_str());
+    }
+    hdr = curl_slist_append(hdr, "Origin: https://discord.com");
+    hdr = curl_slist_append(hdr, "Referer: https://discord.com/login");
+    hdr = curl_slist_append(hdr, "Sec-Fetch-Dest: empty");
+    hdr = curl_slist_append(hdr, "Sec-Fetch-Mode: cors");
+    hdr = curl_slist_append(hdr, "Sec-Fetch-Site: same-origin");
+
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdr);
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, bodyStr.c_str());
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(bodyStr.size()));
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+
+    const CURLcode rc = curl_easy_perform(curl);
+    long httpCode = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+    curl_slist_free_all(hdr);
+    curl_easy_cleanup(curl);
+
+    if (rc != CURLE_OK) {
+        result.error = std::string("Network error: ") + curl_easy_strerror(rc);
+        return result;
+    }
+
+    try {
+        auto j = nlohmann::json::parse(response);
+        if (httpCode >= 200 && httpCode < 300) {
+            if (j.contains("token") && j["token"].is_string() && !j["token"].get<std::string>().empty()) {
+                result.outcome = DirectLoginOutcome::Success;
+                result.token = j["token"].get<std::string>();
+                PSC_LOG_INFO("AUTH", "Direct Discord login succeeded");
+                return result;
+            }
+            if (j.value("mfa", false) && j.contains("ticket") && j["ticket"].is_string()) {
+                result.outcome = DirectLoginOutcome::NeedsMfa;
+                result.mfaTicket = j["ticket"].get<std::string>();
+                PSC_LOG_INFO("AUTH", "Direct Discord login requires 2FA TOTP code");
+                return result;
+            }
+            result.error = "Unexpected Discord login response";
+            return result;
+        }
+
+        PSC_LOG_WARN("AUTH", "Discord auth HTTP " + std::to_string(httpCode) + " body=" + response.substr(0, 260));
+        if (j.contains("captcha_key") || j.contains("captcha_service")) {
+            result.outcome = DirectLoginOutcome::CaptchaRequired;
+            result.error = "Discord requested CAPTCHA on this account/IP. Use the Wi-Fi QR code on the left instead.";
+            return result;
+        }
+        if (j.contains("errors") && j["errors"].is_object()) {
+            for (auto it = j["errors"].begin(); it != j["errors"].end(); ++it) {
+                if (it.value().is_object() && it.value().contains("_errors") &&
+                    it.value()["_errors"].is_array() && !it.value()["_errors"].empty()) {
+                    const auto& first = it.value()["_errors"][0];
+                    if (first.is_object() && first.contains("message") && first["message"].is_string()) {
+                        result.error = first["message"].get<std::string>();
+                        return result;
+                    }
+                }
+            }
+        }
+        if (j.contains("message") && j["message"].is_string() && !j["message"].get<std::string>().empty()) {
+            result.error = j["message"].get<std::string>();
+            return result;
+        }
+        result.error = "Discord login failed (HTTP " + std::to_string(httpCode) + ")";
+        return result;
+    } catch (...) {
+        result.error = "Discord login HTTP " + std::to_string(httpCode);
+        return result;
+    }
+}
+
+}  // namespace
+
+DirectLoginResult loginWithEmailPassword(const AppConfig& cfg,
+                                         const std::string& email,
+                                         const std::string& password) {
+    nlohmann::json body = {
+        {"login", email},
+        {"password", password},
+        {"undelete", false},
+        {"login_source", nullptr},
+        {"gift_code_sku_id", nullptr}
+    };
+    return performDiscordAuthPost(cfg, "https://discord.com/api/v9/auth/login", body);
+}
+
+DirectLoginResult submitMfaTotpCode(const AppConfig& cfg,
+                                    const std::string& mfaTicket,
+                                    const std::string& totpCode) {
+    nlohmann::json body = {
+        {"code", totpCode},
+        {"ticket", mfaTicket},
+        {"login_source", nullptr},
+        {"gift_code_sku_id", nullptr}
+    };
+    return performDiscordAuthPost(cfg, "https://discord.com/api/v9/auth/mfa/totp", body);
 }
 
 }  // namespace pscordia

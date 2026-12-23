@@ -117,11 +117,68 @@ int main(int /*argc*/, char* /*argv*/[]) {
     bool triedDaemonLaunch = false;
     bool pendingConfigReload = false;
 
+    enum class ImeTarget {
+        None,
+        ChatMessage,
+        LoginEmail,
+        LoginPassword,
+        LoginMfaCode
+    };
+    ImeTarget imeTarget = ImeTarget::None;
+
+    auto applyNewLoginToken = [&](const std::string& newTok, AccountType acct, const std::string& ua) {
+        if (newTok.empty()) return;
+        AppConfig diskCfg;
+        std::string diskPath, diskErr;
+        if (loadConfigWithFallback(diskCfg, diskPath, diskErr)) {
+            localCfg = diskCfg;
+            loadedPath = diskPath;
+        }
+        localCfg.token = newTok;
+        localCfg.accountType = acct;
+        if (!ua.empty()) {
+            localCfg.userAgent = ua;
+        }
+        localCfg.clientBuildNumber = 480000;
+        localCfg.gatewayUrl = (acct == AccountType::Bot)
+            ? "wss://gateway.discord.gg/?v=10&encoding=json"
+            : "wss://gateway.discord.gg/?v=9&encoding=json";
+        localCfg.restBaseUrl = (acct == AccountType::Bot)
+            ? "https://discord.com/api/v10"
+            : "https://discord.com/api/v9";
+        localCfg.uiLanguage = view.uiSpanish ? "es" : "en";
+        localCfg.autoOpenStage = view.autoOpenStage;
+        localCfg.audio.outputPort = view.audioOutputPort;
+        localCfg.audio.startMuted = view.startMuted;
+
+        const std::string targetPath = loadedPath.empty() ? kDefaultConfigPath : loadedPath;
+        std::string saveErr;
+        if (saveConfig(targetPath, localCfg, saveErr)) {
+            PSC_LOG_INFO("UI-MAIN", "Saved Discord session token to " + targetPath);
+            view.bannerError.clear();
+            view.loginPassword.clear();
+            view.loginMfaTicket.clear();
+            view.loginStatusText.clear();
+            view.loginStatusIsError = false;
+            view.showQrLoginOverlay = false;
+            remoteAuth.stop();
+            if (view.daemonConnected) {
+                ipcClient.sendCommand(ipc::makeCmdReloadConfig());
+            } else {
+                pendingConfigReload = true;
+            }
+        } else {
+            view.loginStatusText = saveErr;
+            view.loginStatusIsError = true;
+        }
+    };
+
     auto openQrLogin = [&]() {
         view.showSettingsOverlay = false;
         view.showLogOverlay = false;
         view.showStreamOverlay = false;
         view.showQrLoginOverlay = true;
+        view.loginStatusIsError = false;
         remoteAuth.start(localCfg);
     };
 
@@ -181,7 +238,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
                         view.snapshot.guilds.push_back(guildFromJson(item));
                     }
                 }
-                if (view.selectedGuildIdx >= static_cast<int>(view.snapshot.guilds.size())) {
+                if (view.selectedGuildIdx > static_cast<int>(view.snapshot.guilds.size())) {
                     view.selectedGuildIdx = 0;
                 }
             } else if (evName == "channels") {
@@ -302,42 +359,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
                 const std::string newUa = remoteAuth.consumeUserAgent();
                 const std::string newTok = remoteAuth.consumeToken();
                 remoteAuth.stop();
-                if (!newTok.empty()) {
-                    AppConfig diskCfg;
-                    std::string diskPath, diskErr;
-                    if (loadConfigWithFallback(diskCfg, diskPath, diskErr)) {
-                        localCfg = diskCfg;
-                        loadedPath = diskPath;
-                    }
-                    localCfg.token = newTok;
-                    localCfg.accountType = newAcct;
-                    if (!newUa.empty()) {
-                        localCfg.userAgent = newUa;
-                    }
-                    localCfg.clientBuildNumber = 480000;
-                    localCfg.gatewayUrl = "wss://gateway.discord.gg/?v=9&encoding=json";
-                    localCfg.restBaseUrl = "https://discord.com/api/v9";
-                    localCfg.uiLanguage = view.uiSpanish ? "es" : "en";
-                    localCfg.autoOpenStage = view.autoOpenStage;
-                    localCfg.audio.outputPort = view.audioOutputPort;
-                    localCfg.audio.startMuted = view.startMuted;
-
-                    const std::string targetPath = loadedPath.empty() ? kDefaultConfigPath : loadedPath;
-                    std::string saveErr;
-                    if (saveConfig(targetPath, localCfg, saveErr)) {
-                        PSC_LOG_INFO("UI-MAIN", "Saved Discord QR login token to " + targetPath);
-                        view.bannerError.clear();
-                        view.showQrLoginOverlay = false;
-                        if (view.daemonConnected) {
-                            ipcClient.sendCommand(ipc::makeCmdReloadConfig());
-                        } else {
-                            pendingConfigReload = true;
-                        }
-                    } else {
-                        view.bannerError = saveErr;
-                        view.showQrLoginOverlay = false;
-                    }
-                }
+                applyNewLoginToken(newTok, newAcct, newUa);
             }
         }
 
@@ -345,8 +367,36 @@ int main(int /*argc*/, char* /*argv*/[]) {
         if (ime.isRunning()) {
             std::string composed;
             const ImeState imeSt = ime.poll(composed);
-            if (imeSt == ImeState::Confirmed && !composed.empty() && !view.snapshot.activeChannelId.empty()) {
-                ipcClient.sendCommand(ipc::makeCmdSendMessage(view.snapshot.activeChannelId, composed));
+            if (imeSt == ImeState::Confirmed) {
+                if (imeTarget == ImeTarget::ChatMessage) {
+                    if (!composed.empty() && !view.snapshot.activeChannelId.empty()) {
+                        ipcClient.sendCommand(ipc::makeCmdSendMessage(view.snapshot.activeChannelId, composed));
+                    }
+                } else if (imeTarget == ImeTarget::LoginEmail) {
+                    view.loginEmail = composed;
+                    view.loginMfaTicket.clear();
+                    view.loginStatusText.clear();
+                    view.loginStatusIsError = false;
+                } else if (imeTarget == ImeTarget::LoginPassword) {
+                    view.loginPassword = composed;
+                    view.loginMfaTicket.clear();
+                    view.loginStatusText.clear();
+                    view.loginStatusIsError = false;
+                } else if (imeTarget == ImeTarget::LoginMfaCode && !composed.empty() && !view.loginMfaTicket.empty()) {
+                    view.loginBusy = true;
+                    ui.render(view, &avatarCache);
+                    const auto res = submitMfaTotpCode(localCfg, view.loginMfaTicket, composed);
+                    view.loginBusy = false;
+                    if (res.outcome == DirectLoginOutcome::Success) {
+                        applyNewLoginToken(res.token, AccountType::User, "");
+                    } else {
+                        view.loginStatusText = res.error;
+                        view.loginStatusIsError = true;
+                    }
+                }
+                imeTarget = ImeTarget::None;
+            } else if (imeSt == ImeState::Canceled || imeSt == ImeState::Error) {
+                imeTarget = ImeTarget::None;
             }
         } else {
             pad.update();
@@ -379,9 +429,60 @@ int main(int /*argc*/, char* /*argv*/[]) {
             if (view.showQrLoginOverlay) {
                 if (pad.justPressed(PadButton::Circle)) {
                     remoteAuth.stop();
+                    view.loginPassword.clear();
+                    view.loginMfaTicket.clear();
                     view.showQrLoginOverlay = false;
-                } else if (pad.justPressed(PadButton::Cross)) {
+                } else if (pad.justPressed(PadButton::R1)) {
                     remoteAuth.start(localCfg);
+                } else if (pad.justPressed(PadButton::Square)) {
+                    imeTarget = ImeTarget::LoginEmail;
+                    ime.open(sys.userId(),
+                             view.uiSpanish ? "Discord - Correo o Telefono" : "Discord - Email or Phone",
+                             "user@example.com",
+                             view.loginEmail, 160);
+                } else if (pad.justPressed(PadButton::Triangle)) {
+                    imeTarget = ImeTarget::LoginPassword;
+                    ime.open(sys.userId(),
+                             view.uiSpanish ? "Discord - Contrasena" : "Discord - Password",
+                             view.uiSpanish ? "Tu contrasena..." : "Your password...",
+                             "", 160);
+                } else if (pad.justPressed(PadButton::Cross)) {
+                    if (!view.loginMfaTicket.empty()) {
+                        imeTarget = ImeTarget::LoginMfaCode;
+                        ime.open(sys.userId(),
+                                 view.uiSpanish ? "Codigo 2FA de Discord (6 digitos)" : "Discord 2FA Code (6 digits)",
+                                 "123456", "", 16);
+                    } else if (!view.loginEmail.empty() && !view.loginPassword.empty()) {
+                        view.loginBusy = true;
+                        view.loginStatusText = view.uiSpanish
+                            ? "Conectando con Discord..." : "Signing in to Discord...";
+                        view.loginStatusIsError = false;
+                        ui.render(view, &avatarCache);
+
+                        const auto res = loginWithEmailPassword(localCfg, view.loginEmail, view.loginPassword);
+                        view.loginBusy = false;
+                        if (res.outcome == DirectLoginOutcome::Success) {
+                            applyNewLoginToken(res.token, AccountType::User, "");
+                        } else if (res.outcome == DirectLoginOutcome::NeedsMfa) {
+                            view.loginMfaTicket = res.mfaTicket;
+                            view.loginStatusText = view.uiSpanish
+                                ? "Cuenta con 2FA! Ingresa tu codigo de 6 digitos..."
+                                : "2FA enabled! Enter your 6-digit authenticator code...";
+                            view.loginStatusIsError = false;
+                            imeTarget = ImeTarget::LoginMfaCode;
+                            ime.open(sys.userId(),
+                                     view.uiSpanish ? "Codigo 2FA de Discord (6 digitos)" : "Discord 2FA Code (6 digits)",
+                                     "123456", "", 16);
+                        } else {
+                            view.loginStatusText = res.error;
+                            view.loginStatusIsError = true;
+                        }
+                    } else {
+                        view.loginStatusText = view.uiSpanish
+                            ? "Primero escribe Correo [Cuadrado] y Contrasena [Triangulo], o escanea el QR Wi-Fi."
+                            : "Enter Email [Square] and Password [Triangle] first, or scan the Wi-Fi QR on the right.";
+                        view.loginStatusIsError = true;
+                    }
                 }
             } else if (view.showSettingsOverlay) {
                 if (pad.justPressed(PadButton::Circle)) {
@@ -621,8 +722,9 @@ int main(int /*argc*/, char* /*argv*/[]) {
                 }
 
                 if (pad.justPressed(PadButton::Down)) {
+                    // Rail index 0 = DMs (@me); 1..N = snapshot.guilds[0..N-1]
                     if (view.activePane == UiPane::Guilds &&
-                        view.selectedGuildIdx + 1 < static_cast<int>(view.snapshot.guilds.size())) {
+                        view.selectedGuildIdx < static_cast<int>(view.snapshot.guilds.size())) {
                         ++view.selectedGuildIdx;
                     } else if (view.activePane == UiPane::Channels &&
                                view.selectedChannelIdx + 1 < static_cast<int>(view.snapshot.channels.size())) {
@@ -633,12 +735,16 @@ int main(int /*argc*/, char* /*argv*/[]) {
                 }
 
                 if (pad.justPressed(PadButton::Cross) && view.daemonConnected) {
-                    if (view.activePane == UiPane::Guilds &&
-                        view.selectedGuildIdx >= 0 &&
-                        view.selectedGuildIdx < static_cast<int>(view.snapshot.guilds.size())) {
-                        const auto& g = view.snapshot.guilds[static_cast<size_t>(view.selectedGuildIdx)];
-                        ipcClient.sendCommand(ipc::makeCmdSelectGuild(g.id));
-                        view.activePane = UiPane::Channels;
+                    if (view.activePane == UiPane::Guilds) {
+                        if (view.selectedGuildIdx == 0) {
+                            ipcClient.sendCommand(ipc::makeCmdSelectGuild("@me"));
+                            view.activePane = UiPane::Channels;
+                        } else if (view.selectedGuildIdx > 0 &&
+                                   view.selectedGuildIdx <= static_cast<int>(view.snapshot.guilds.size())) {
+                            const auto& g = view.snapshot.guilds[static_cast<size_t>(view.selectedGuildIdx - 1)];
+                            ipcClient.sendCommand(ipc::makeCmdSelectGuild(g.id));
+                            view.activePane = UiPane::Channels;
+                        }
                     } else if (view.activePane == UiPane::Channels &&
                                view.selectedChannelIdx >= 0 &&
                                view.selectedChannelIdx < static_cast<int>(view.snapshot.channels.size())) {
@@ -650,6 +756,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
                             view.activePane = UiPane::Messages;
                         }
                     } else if (view.activePane == UiPane::Messages && !view.snapshot.activeChannelId.empty()) {
+                        imeTarget = ImeTarget::ChatMessage;
                         ime.open(sys.userId(),
                                  view.uiSpanish ? "PSCordia - Enviar mensaje" : "PSCordia - Send Message",
                                  view.uiSpanish ? "Escribe tu mensaje..." : "Type your message...",

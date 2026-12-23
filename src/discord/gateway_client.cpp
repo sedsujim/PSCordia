@@ -286,9 +286,22 @@ struct GatewaySaxExtractor {
         DGuildProps,
         DGuildChannelsArr,
         DGuildChannelItem,
+        DPrivateChansArr,
+        DPrivateChanItem,
+        DPrivateRecipIdsArr,
+        DPrivateRecipObjsArr,
+        DPrivateRecipObj,
         DVoiceStatesArr,
         DVoiceStateItem,
         Skip
+    };
+
+    struct RawDm {
+        std::string id;
+        std::string name;
+        int type = 1;
+        std::vector<std::string> recipientIds;
+        std::vector<std::string> recipientNames;
     };
 
     struct Profile {
@@ -321,6 +334,11 @@ struct GatewaySaxExtractor {
     std::unordered_map<std::string, std::vector<Channel>> guildChannels;
     Channel curChan;
     bool chanInGuildItem = false;
+
+    std::vector<RawDm> privateChannels;
+    RawDm curDm;
+    std::string curDmRecipUser;
+    std::string curDmRecipGlobal;
 
     std::vector<PeerVoiceState> voiceStates;
     PeerVoiceState curVs;
@@ -369,6 +387,13 @@ struct GatewaySaxExtractor {
             next = Ctx::DGuildChannelItem;
             curChan = Channel{};
             curChan.type = ChannelType::Unknown;
+        } else if (parent == Ctx::DPrivateChansArr) {
+            next = Ctx::DPrivateChanItem;
+            curDm = RawDm{};
+        } else if (parent == Ctx::DPrivateRecipObjsArr) {
+            next = Ctx::DPrivateRecipObj;
+            curDmRecipUser.clear();
+            curDmRecipGlobal.clear();
         } else if (parent == Ctx::DVoiceStatesArr) {
             next = Ctx::DVoiceStateItem;
             curVs = PeerVoiceState{};
@@ -405,6 +430,18 @@ struct GatewaySaxExtractor {
                 }
             }
             curChan = Channel{};
+        } else if (done == Ctx::DPrivateRecipObj) {
+            const std::string rn = curDmRecipGlobal.empty() ? curDmRecipUser : curDmRecipGlobal;
+            if (!rn.empty()) {
+                curDm.recipientNames.push_back(rn);
+            }
+            curDmRecipUser.clear();
+            curDmRecipGlobal.clear();
+        } else if (done == Ctx::DPrivateChanItem) {
+            if (!curDm.id.empty() && privateChannels.size() < 120) {
+                privateChannels.push_back(std::move(curDm));
+            }
+            curDm = RawDm{};
         } else if (done == Ctx::DVoiceStateItem) {
             if (!curVs.userId.empty()) {
                 if (vsInGuildItem) {
@@ -467,6 +504,12 @@ struct GatewaySaxExtractor {
             next = Ctx::DUsersArr;
         } else if (parent == Ctx::D && curKey == "guilds") {
             next = Ctx::DGuildsArr;
+        } else if (parent == Ctx::D && curKey == "private_channels") {
+            next = Ctx::DPrivateChansArr;
+        } else if (parent == Ctx::DPrivateChanItem && curKey == "recipient_ids") {
+            next = Ctx::DPrivateRecipIdsArr;
+        } else if (parent == Ctx::DPrivateChanItem && curKey == "recipients") {
+            next = Ctx::DPrivateRecipObjsArr;
         } else if (parent == Ctx::DGuildItem && curKey == "channels") {
             next = Ctx::DGuildChannelsArr;
             chanInGuildItem = true;
@@ -532,6 +575,14 @@ struct GatewaySaxExtractor {
         } else if (c == Ctx::DGuildChannelItem) {
             if (curKey == "id") curChan.id = val;
             else if (curKey == "name") curChan.name = val;
+        } else if (c == Ctx::DPrivateChanItem) {
+            if (curKey == "id") curDm.id = val;
+            else if (curKey == "name") curDm.name = val;
+        } else if (c == Ctx::DPrivateRecipIdsArr) {
+            if (!val.empty()) curDm.recipientIds.push_back(val);
+        } else if (c == Ctx::DPrivateRecipObj) {
+            if (curKey == "username") curDmRecipUser = val;
+            else if (curKey == "global_name") curDmRecipGlobal = val;
         } else if (c == Ctx::DVoiceStateItem) {
             if (curKey == "user_id") curVs.userId = val;
             else if (curKey == "channel_id") curVs.channelId = val;
@@ -569,6 +620,8 @@ struct GatewaySaxExtractor {
         } else if (c == Ctx::DGuildChannelItem) {
             if (curKey == "type") curChan.type = static_cast<ChannelType>(static_cast<int>(val));
             else if (curKey == "position") curChan.position = static_cast<int>(val);
+        } else if (c == Ctx::DPrivateChanItem) {
+            if (curKey == "type") curDm.type = static_cast<int>(val);
         }
         return true;
     }
@@ -582,6 +635,8 @@ struct GatewaySaxExtractor {
         } else if (c == Ctx::DGuildChannelItem) {
             if (curKey == "type") curChan.type = static_cast<ChannelType>(static_cast<int>(val));
             else if (curKey == "position") curChan.position = static_cast<int>(val);
+        } else if (c == Ctx::DPrivateChanItem) {
+            if (curKey == "type") curDm.type = static_cast<int>(val);
         }
         return true;
     }
@@ -649,6 +704,42 @@ void GatewayClient::handleLargePayloadSax(const std::vector<uint8_t>& rawPayload
             for (const auto& kv : sax.guildChannels) {
                 callbacks_.onGuildChannels(kv.first, kv.second);
             }
+            if (!sax.privateChannels.empty()) {
+                std::vector<Channel> dmChans;
+                dmChans.reserve(sax.privateChannels.size());
+                int dmIdx = 0;
+                for (const auto& raw : sax.privateChannels) {
+                    Channel c;
+                    c.id = raw.id;
+                    c.guildId = "@me";
+                    c.type = static_cast<ChannelType>(raw.type);
+                    c.position = dmIdx++;
+                    if (!raw.name.empty()) {
+                        c.name = raw.name;
+                    } else if (!raw.recipientNames.empty()) {
+                        for (size_t ri = 0; ri < raw.recipientNames.size(); ++ri) {
+                            if (ri > 0) c.name += ", ";
+                            c.name += raw.recipientNames[ri];
+                        }
+                    } else if (!raw.recipientIds.empty()) {
+                        for (size_t ri = 0; ri < raw.recipientIds.size(); ++ri) {
+                            if (ri > 0) c.name += ", ";
+                            auto pit = userProfiles_.find(raw.recipientIds[ri]);
+                            c.name += (pit != userProfiles_.end() && !pit->second.displayName.empty())
+                                ? pit->second.displayName
+                                : raw.recipientIds[ri];
+                        }
+                    } else {
+                        c.name = "DM";
+                    }
+                    if (!c.id.empty() && c.isTextLike()) {
+                        dmChans.push_back(std::move(c));
+                    }
+                }
+                if (!dmChans.empty()) {
+                    callbacks_.onGuildChannels("@me", dmChans);
+                }
+            }
         }
         if (callbacks_.onPeerVoiceStateUpdate) {
             for (auto& vs : sax.voiceStates) {
@@ -679,6 +770,42 @@ void GatewayClient::handleLargePayloadSax(const std::vector<uint8_t>& rawPayload
         if (callbacks_.onGuildChannels) {
             for (const auto& kv : sax.guildChannels) {
                 callbacks_.onGuildChannels(kv.first, kv.second);
+            }
+            if (!sax.privateChannels.empty()) {
+                std::vector<Channel> dmChans;
+                dmChans.reserve(sax.privateChannels.size());
+                int dmIdx = 0;
+                for (const auto& raw : sax.privateChannels) {
+                    Channel c;
+                    c.id = raw.id;
+                    c.guildId = "@me";
+                    c.type = static_cast<ChannelType>(raw.type);
+                    c.position = dmIdx++;
+                    if (!raw.name.empty()) {
+                        c.name = raw.name;
+                    } else if (!raw.recipientNames.empty()) {
+                        for (size_t ri = 0; ri < raw.recipientNames.size(); ++ri) {
+                            if (ri > 0) c.name += ", ";
+                            c.name += raw.recipientNames[ri];
+                        }
+                    } else if (!raw.recipientIds.empty()) {
+                        for (size_t ri = 0; ri < raw.recipientIds.size(); ++ri) {
+                            if (ri > 0) c.name += ", ";
+                            auto pit = userProfiles_.find(raw.recipientIds[ri]);
+                            c.name += (pit != userProfiles_.end() && !pit->second.displayName.empty())
+                                ? pit->second.displayName
+                                : raw.recipientIds[ri];
+                        }
+                    } else {
+                        c.name = "DM";
+                    }
+                    if (!c.id.empty() && c.isTextLike()) {
+                        dmChans.push_back(std::move(c));
+                    }
+                }
+                if (!dmChans.empty()) {
+                    callbacks_.onGuildChannels("@me", dmChans);
+                }
             }
         }
         if (callbacks_.onPeerVoiceStateUpdate) {
@@ -850,6 +977,49 @@ void GatewayClient::handlePayload(const std::vector<uint8_t>& rawPayload) {
         if (callbacks_.onGuildChannels) {
             for (const auto& kv : deferredChannels) {
                 callbacks_.onGuildChannels(kv.first, kv.second);
+            }
+            if (d.contains("private_channels") && d["private_channels"].is_array()) {
+                std::vector<Channel> dmChans;
+                int dmIdx = 0;
+                for (const auto& dm : d["private_channels"]) {
+                    if (!dm.is_object()) continue;
+                    Channel c;
+                    c.id = dm.value("id", "");
+                    c.guildId = "@me";
+                    c.type = static_cast<ChannelType>(dm.value("type", 1));
+                    c.position = dmIdx++;
+                    if (dm.contains("name") && dm["name"].is_string() && !dm["name"].get<std::string>().empty()) {
+                        c.name = dm["name"].get<std::string>();
+                    } else if (dm.contains("recipients") && dm["recipients"].is_array()) {
+                        for (const auto& r : dm["recipients"]) {
+                            if (!r.is_object()) continue;
+                            std::string rn = (r.contains("global_name") && r["global_name"].is_string() && !r["global_name"].get<std::string>().empty())
+                                ? r["global_name"].get<std::string>()
+                                : r.value("username", "");
+                            if (!rn.empty()) {
+                                if (!c.name.empty()) c.name += ", ";
+                                c.name += rn;
+                            }
+                        }
+                    } else if (dm.contains("recipient_ids") && dm["recipient_ids"].is_array()) {
+                        for (const auto& rid : dm["recipient_ids"]) {
+                            if (!rid.is_string()) continue;
+                            const std::string idStr = rid.get<std::string>();
+                            auto pit = userProfiles_.find(idStr);
+                            if (!c.name.empty()) c.name += ", ";
+                            c.name += (pit != userProfiles_.end() && !pit->second.displayName.empty())
+                                ? pit->second.displayName
+                                : idStr;
+                        }
+                    }
+                    if (c.name.empty()) c.name = "DM";
+                    if (!c.id.empty() && c.isTextLike()) {
+                        dmChans.push_back(std::move(c));
+                    }
+                }
+                if (!dmChans.empty()) {
+                    callbacks_.onGuildChannels("@me", dmChans);
+                }
             }
         }
         for (const auto& kv : deferredVoiceStates) {

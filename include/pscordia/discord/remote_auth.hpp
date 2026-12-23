@@ -69,4 +69,30 @@ private:
     RemoteAuthSnapshot snap_;
 };
 
+enum class DirectLoginOutcome {
+    Success = 0,
+    NeedsMfa = 1,
+    CaptchaRequired = 2,
+    Error = 3
+};
+
+struct DirectLoginResult {
+    DirectLoginOutcome outcome = DirectLoginOutcome::Error;
+    std::string token;
+    std::string mfaTicket;
+    std::string error;
+};
+
+/**
+ * Direct Discord email + password login (and optional 2FA TOTP step) via HTTPS.
+ * Never persists passwords to disk; only returns the resulting Discord session token.
+ */
+DirectLoginResult loginWithEmailPassword(const AppConfig& cfg,
+                                         const std::string& email,
+                                         const std::string& password);
+
+DirectLoginResult submitMfaTotpCode(const AppConfig& cfg,
+                                    const std::string& mfaTicket,
+                                    const std::string& totpCode);
+
 }  // namespace pscordia
