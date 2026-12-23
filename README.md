@@ -133,7 +133,7 @@ Verified on real PS4 hardware across **FW 9.00, 10.01, 11.00, and 12.52** (GoldH
 
 ## A note on AI
 
-To be completely transparent: PSCordia was built heavily with AI-assisted coding. Putting together a native C++17 PS4 client, a background system daemon, FFmpeg video decoding, and cross-compiling OpenSSL 3 + mlspp + libdave for OpenOrbis solo would have taken me months otherwise.
+To be completely transparent: PSCordia was built heavily with AI-assisted coding. Putting together a native C++17 PS4 client, a background system daemon, FFmpeg video decoding, and cross-compiling OpenSSL 3 + mlspp + libdave for OpenOrbis solo would have taken me months otherwise. Only thing that I DIDN'T make with AI was the logo, in pixlr editor.
 
 That said, this isn't untested code dumped on GitHub — every release is tested on real PS4 hardware, real bugs reported by the community get fixed quickly, and the full source is MIT-licensed so anyone can inspect it, audit it, or contribute. If something breaks on your firmware, open an issue and I'll look into it!
 
