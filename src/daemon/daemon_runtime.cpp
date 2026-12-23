@@ -277,6 +277,7 @@ void DaemonRuntime::runLoop() {
                 ActiveGameInfo curGame;
                 {
                     std::lock_guard<std::mutex> lk(stateMutex);
+                    channelCache.clear();
                     state.selfUser = self;
                     state.guilds = finalGuilds;
                     state.gatewayStatus = ConnectionStatus::Connected;
@@ -397,6 +398,23 @@ void DaemonRuntime::runLoop() {
             },
             [&](const std::string& errMsg) {
                 ipcServer->broadcast(ipc::makeEventError(errMsg));
+            },
+            [&](const std::string& gid, const std::vector<Channel>& chans) {
+                if (gid.empty() || chans.empty()) {
+                    return;
+                }
+                bool isActive = false;
+                {
+                    std::lock_guard<std::mutex> lk(stateMutex);
+                    channelCache[gid] = chans;
+                    if (state.activeGuildId == gid) {
+                        state.channels = chans;
+                        isActive = true;
+                    }
+                }
+                if (isActive) {
+                    ipcServer->broadcast(ipc::makeEventChannels(gid, chans));
+                }
             }
         };
     };

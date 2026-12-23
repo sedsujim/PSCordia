@@ -1,6 +1,7 @@
 #include "pscordia/discord/gateway_client.hpp"
 #include "pscordia/core/logger.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <nlohmann/json.hpp>
 #include <thread>
@@ -283,6 +284,8 @@ struct GatewaySaxExtractor {
         DGuildsArr,
         DGuildItem,
         DGuildProps,
+        DGuildChannelsArr,
+        DGuildChannelItem,
         DVoiceStatesArr,
         DVoiceStateItem,
         Skip
@@ -312,10 +315,24 @@ struct GatewaySaxExtractor {
     Guild curGuild;
     bool curGuildUnavailable = false;
     std::vector<PeerVoiceState> curGuildVoiceStates;
+    std::vector<Channel> curGuildChannels;
+    std::vector<Channel> topGuildChannels;
+    std::unordered_map<std::string, std::vector<Channel>> guildChannels;
+    Channel curChan;
+    bool chanInGuildItem = false;
 
     std::vector<PeerVoiceState> voiceStates;
     PeerVoiceState curVs;
     bool vsInGuildItem = false;
+
+    static void sortChannels(std::vector<Channel>& chs) {
+        std::sort(chs.begin(), chs.end(), [](const Channel& a, const Channel& b) {
+            if (a.isTextLike() != b.isTextLike()) {
+                return a.isTextLike();
+            }
+            return a.position < b.position;
+        });
+    }
 
     bool key(std::string& val) {
         if (!stack.empty() && stack.back() != Ctx::Skip) {
@@ -344,8 +361,13 @@ struct GatewaySaxExtractor {
             curGuild = Guild{};
             curGuildUnavailable = false;
             curGuildVoiceStates.clear();
+            curGuildChannels.clear();
         } else if (parent == Ctx::DGuildItem && curKey == "properties") {
             next = Ctx::DGuildProps;
+        } else if (parent == Ctx::DGuildChannelsArr) {
+            next = Ctx::DGuildChannelItem;
+            curChan = Channel{};
+            curChan.type = ChannelType::Unknown;
         } else if (parent == Ctx::DVoiceStatesArr) {
             next = Ctx::DVoiceStateItem;
             curVs = PeerVoiceState{};
@@ -366,6 +388,22 @@ struct GatewaySaxExtractor {
                 profiles.push_back(std::move(curProfile));
             }
             curProfile = Profile{};
+        } else if (done == Ctx::DGuildChannelItem) {
+            if (!curChan.id.empty() && (curChan.isTextLike() || curChan.isVoiceLike())) {
+                if (curChan.name.empty()) {
+                    curChan.name = "canal";
+                }
+                if (chanInGuildItem) {
+                    if (curGuildChannels.size() < 200) {
+                        curGuildChannels.push_back(std::move(curChan));
+                    }
+                } else {
+                    if (topGuildChannels.size() < 200) {
+                        topGuildChannels.push_back(std::move(curChan));
+                    }
+                }
+            }
+            curChan = Channel{};
         } else if (done == Ctx::DVoiceStateItem) {
             if (!curVs.userId.empty()) {
                 if (vsInGuildItem) {
@@ -384,9 +422,17 @@ struct GatewaySaxExtractor {
                     vs.guildId = curGuild.id;
                     voiceStates.push_back(std::move(vs));
                 }
+                if (!curGuildChannels.empty()) {
+                    for (auto& ch : curGuildChannels) {
+                        ch.guildId = curGuild.id;
+                    }
+                    sortChannels(curGuildChannels);
+                    guildChannels[curGuild.id] = std::move(curGuildChannels);
+                }
                 guilds.push_back(std::move(curGuild));
             }
             curGuildVoiceStates.clear();
+            curGuildChannels.clear();
             curGuild = Guild{};
         } else if (done == Ctx::D) {
             if (!topGuildId.empty()) {
@@ -395,7 +441,15 @@ struct GatewaySaxExtractor {
                         vs.guildId = topGuildId;
                     }
                 }
+                if (!topGuildChannels.empty()) {
+                    for (auto& ch : topGuildChannels) {
+                        ch.guildId = topGuildId;
+                    }
+                    sortChannels(topGuildChannels);
+                    guildChannels[topGuildId] = std::move(topGuildChannels);
+                }
             }
+            topGuildChannels.clear();
         }
         curKey.clear();
         return true;
@@ -412,6 +466,12 @@ struct GatewaySaxExtractor {
             next = Ctx::DUsersArr;
         } else if (parent == Ctx::D && curKey == "guilds") {
             next = Ctx::DGuildsArr;
+        } else if (parent == Ctx::DGuildItem && curKey == "channels") {
+            next = Ctx::DGuildChannelsArr;
+            chanInGuildItem = true;
+        } else if (parent == Ctx::D && curKey == "channels") {
+            next = Ctx::DGuildChannelsArr;
+            chanInGuildItem = false;
         } else if (parent == Ctx::DGuildItem && curKey == "voice_states") {
             next = Ctx::DVoiceStatesArr;
             vsInGuildItem = true;
@@ -428,6 +488,8 @@ struct GatewaySaxExtractor {
         if (!stack.empty()) {
             if (stack.back() == Ctx::DVoiceStatesArr) {
                 vsInGuildItem = false;
+            } else if (stack.back() == Ctx::DGuildChannelsArr) {
+                chanInGuildItem = false;
             }
             stack.pop_back();
         }
@@ -464,6 +526,9 @@ struct GatewaySaxExtractor {
             else if (curKey == "name" && curGuild.name.empty()) curGuild.name = val;
         } else if (c == Ctx::DGuildProps) {
             if (curKey == "name") curGuild.name = val;
+        } else if (c == Ctx::DGuildChannelItem) {
+            if (curKey == "id") curChan.id = val;
+            else if (curKey == "name") curChan.name = val;
         } else if (c == Ctx::DVoiceStateItem) {
             if (curKey == "user_id") curVs.userId = val;
             else if (curKey == "channel_id") curVs.channelId = val;
@@ -493,17 +558,27 @@ struct GatewaySaxExtractor {
     }
 
     bool number_integer(nlohmann::json::number_integer_t val) {
-        if (!stack.empty() && stack.back() == Ctx::Root) {
+        if (stack.empty()) return true;
+        const Ctx c = stack.back();
+        if (c == Ctx::Root) {
             if (curKey == "op") op = static_cast<int>(val);
             else if (curKey == "s") seq = static_cast<int64_t>(val);
+        } else if (c == Ctx::DGuildChannelItem) {
+            if (curKey == "type") curChan.type = static_cast<ChannelType>(static_cast<int>(val));
+            else if (curKey == "position") curChan.position = static_cast<int>(val);
         }
         return true;
     }
 
     bool number_unsigned(nlohmann::json::number_unsigned_t val) {
-        if (!stack.empty() && stack.back() == Ctx::Root) {
+        if (stack.empty()) return true;
+        const Ctx c = stack.back();
+        if (c == Ctx::Root) {
             if (curKey == "op") op = static_cast<int>(val);
             else if (curKey == "s") seq = static_cast<int64_t>(val);
+        } else if (c == Ctx::DGuildChannelItem) {
+            if (curKey == "type") curChan.type = static_cast<ChannelType>(static_cast<int>(val));
+            else if (curKey == "position") curChan.position = static_cast<int>(val);
         }
         return true;
     }
@@ -550,14 +625,24 @@ void GatewayClient::handleLargePayloadSax(const std::vector<uint8_t>& rawPayload
             cacheUserProfile(p.id, name, p.avatar);
         }
 
+        size_t totalChans = 0;
+        for (const auto& kv : sax.guildChannels) {
+            totalChans += kv.second.size();
+        }
         PSC_LOG_INFO("GW", "READY (SAX) user=" + sax.self.username +
                            " guilds=" + std::to_string(sax.guilds.size()) +
+                           " channels=" + std::to_string(totalChans) +
                            " profiles=" + std::to_string(sax.profiles.size()));
         if (callbacks_.onStatus) {
             callbacks_.onStatus(ConnectionStatus::Connected);
         }
         if (callbacks_.onReady) {
             callbacks_.onReady(sax.self, sax.guilds);
+        }
+        if (callbacks_.onGuildChannels) {
+            for (const auto& kv : sax.guildChannels) {
+                callbacks_.onGuildChannels(kv.first, kv.second);
+            }
         }
         if (callbacks_.onPeerVoiceStateUpdate) {
             for (auto& vs : sax.voiceStates) {
@@ -585,6 +670,11 @@ void GatewayClient::handleLargePayloadSax(const std::vector<uint8_t>& rawPayload
         PSC_LOG_INFO("GW", "READY_SUPPLEMENTAL (SAX) peers=" + std::to_string(sax.voiceStates.size()) +
                            " streams=" + std::to_string(discoveredStreams));
     } else if (sax.eventName == "GUILD_CREATE") {
+        if (callbacks_.onGuildChannels) {
+            for (const auto& kv : sax.guildChannels) {
+                callbacks_.onGuildChannels(kv.first, kv.second);
+            }
+        }
         if (callbacks_.onPeerVoiceStateUpdate) {
             for (auto& vs : sax.voiceStates) {
                 auto it = userProfiles_.find(vs.userId);
@@ -686,6 +776,7 @@ void GatewayClient::handlePayload(const std::vector<uint8_t>& rawPayload) {
 
         std::vector<Guild> guilds;
         std::vector<std::pair<std::string, nlohmann::json>> deferredVoiceStates;
+        std::vector<std::pair<std::string, std::vector<Channel>>> deferredChannels;
         if (d.contains("guilds") && d["guilds"].is_array()) {
             for (const auto& gItem : d["guilds"]) {
                 if (gItem.value("unavailable", false)) {
@@ -704,6 +795,25 @@ void GatewayClient::handlePayload(const std::vector<uint8_t>& rawPayload) {
                             cacheMemberObject(m);
                         }
                     }
+                    if (gItem.contains("channels") && gItem["channels"].is_array()) {
+                        std::vector<Channel> gChans;
+                        for (const auto& ch : gItem["channels"]) {
+                            if (!ch.is_object()) continue;
+                            Channel c;
+                            c.id = ch.value("id", "");
+                            c.guildId = g.id;
+                            c.name = ch.value("name", "canal");
+                            c.type = static_cast<ChannelType>(ch.value("type", -1));
+                            c.position = ch.value("position", 0);
+                            if (!c.id.empty() && (c.isTextLike() || c.isVoiceLike())) {
+                                gChans.push_back(std::move(c));
+                            }
+                        }
+                        if (!gChans.empty()) {
+                            GatewaySaxExtractor::sortChannels(gChans);
+                            deferredChannels.emplace_back(g.id, std::move(gChans));
+                        }
+                    }
                     if (gItem.contains("voice_states") && gItem["voice_states"].is_array()) {
                         deferredVoiceStates.emplace_back(g.id, gItem["voice_states"]);
                     }
@@ -718,6 +828,11 @@ void GatewayClient::handlePayload(const std::vector<uint8_t>& rawPayload) {
         }
         if (callbacks_.onReady) {
             callbacks_.onReady(self, guilds);
+        }
+        if (callbacks_.onGuildChannels) {
+            for (const auto& kv : deferredChannels) {
+                callbacks_.onGuildChannels(kv.first, kv.second);
+            }
         }
         for (const auto& kv : deferredVoiceStates) {
             emitVoiceStates(kv.first, kv.second);
@@ -779,6 +894,25 @@ void GatewayClient::handlePayload(const std::vector<uint8_t>& rawPayload) {
         if (d.contains("members") && d["members"].is_array()) {
             for (const auto& m : d["members"]) {
                 cacheMemberObject(m);
+            }
+        }
+        if (!gid.empty() && callbacks_.onGuildChannels && d.contains("channels") && d["channels"].is_array()) {
+            std::vector<Channel> gChans;
+            for (const auto& ch : d["channels"]) {
+                if (!ch.is_object()) continue;
+                Channel c;
+                c.id = ch.value("id", "");
+                c.guildId = gid;
+                c.name = ch.value("name", "canal");
+                c.type = static_cast<ChannelType>(ch.value("type", -1));
+                c.position = ch.value("position", 0);
+                if (!c.id.empty() && (c.isTextLike() || c.isVoiceLike())) {
+                    gChans.push_back(std::move(c));
+                }
+            }
+            if (!gChans.empty()) {
+                GatewaySaxExtractor::sortChannels(gChans);
+                callbacks_.onGuildChannels(gid, gChans);
             }
         }
         if (!gid.empty() && d.contains("voice_states") && d["voice_states"].is_array()) {

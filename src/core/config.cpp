@@ -88,6 +88,15 @@ bool loadConfig(const std::string& path, AppConfig& outConfig, std::string& outE
     }
 
     outConfig.token = j.value("token", "");
+    auto isTokTrim = [](unsigned char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '"' || c == '\'';
+    };
+    while (!outConfig.token.empty() && isTokTrim(static_cast<unsigned char>(outConfig.token.front()))) {
+        outConfig.token.erase(outConfig.token.begin());
+    }
+    while (!outConfig.token.empty() && isTokTrim(static_cast<unsigned char>(outConfig.token.back()))) {
+        outConfig.token.pop_back();
+    }
     if (outConfig.token.empty() || outConfig.token == "PUT_YOUR_DISCORD_TOKEN_HERE") {
         outError = "Token vacio o de ejemplo en " + path + ". Configura tu token real.";
         return false;

@@ -63,9 +63,19 @@ bool RestClient::request(const std::string& method,
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
     }
 
+    const bool isGet = (method == "GET");
     struct curl_slist* headerList = nullptr;
     for (const auto& h : auth_.buildRestHeaders()) {
+        if (isGet && (h.rfind("Content-Type:", 0) == 0 || h.rfind("Origin:", 0) == 0)) {
+            continue;
+        }
         headerList = curl_slist_append(headerList, h.c_str());
+    }
+    if (config_.accountType == AccountType::User) {
+        headerList = curl_slist_append(headerList, "Accept-Language: en-US,en;q=0.9");
+        headerList = curl_slist_append(headerList, "Sec-Fetch-Dest: empty");
+        headerList = curl_slist_append(headerList, "Sec-Fetch-Mode: cors");
+        headerList = curl_slist_append(headerList, "Sec-Fetch-Site: same-origin");
     }
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headerList);
 
@@ -94,7 +104,14 @@ bool RestClient::request(const std::string& method,
 
     if (outHttpCode < 200 || outHttpCode >= 300) {
         outError = "HTTP " + std::to_string(outHttpCode) + " en " + endpointPath;
-        PSC_LOG_WARN("REST", outError + " -> " + outResponseBody.substr(0, 160));
+        if (outHttpCode == 401) {
+            PSC_LOG_WARN("REST", outError + " (acct=" +
+                         std::string(config_.accountType == AccountType::Bot ? "bot" : "user") +
+                         " tok_len=" + std::to_string(config_.token.size()) + ") -> " +
+                         outResponseBody.substr(0, 160));
+        } else {
+            PSC_LOG_WARN("REST", outError + " -> " + outResponseBody.substr(0, 160));
+        }
         return false;
     }
 

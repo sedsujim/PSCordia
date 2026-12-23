@@ -47,6 +47,7 @@ struct GatewayCallbacks {
                        const std::string& token)> onStreamServerUpdate;
     std::function<void(const std::string& streamKey)> onStreamDelete;
     std::function<void(const std::string&)> onError;
+    std::function<void(const std::string& guildId, const std::vector<Channel>&)> onGuildChannels;
 };
 
 class GatewayClient {
