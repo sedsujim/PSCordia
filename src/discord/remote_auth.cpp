@@ -277,7 +277,11 @@ el("f").onsubmit = async (e) => {
     const r = await fetch("/save", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({token: el("tok").value, account_type: el("acct").value})
+      body: JSON.stringify({
+        token: el("tok").value,
+        account_type: el("acct").value,
+        user_agent: navigator.userAgent || ""
+      })
     });
     const j = await r.json();
     if (r.ok && j.ok) {
@@ -345,6 +349,11 @@ std::string RemoteAuthClient::consumeToken() {
 AccountType RemoteAuthClient::consumeAccountType() const {
     std::lock_guard<std::mutex> lk(mutex_);
     return snap_.accountType;
+}
+
+std::string RemoteAuthClient::consumeUserAgent() const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    return snap_.userAgent;
 }
 
 void RemoteAuthClient::setState(RemoteAuthStatus st, const std::string& detail) {
@@ -465,6 +474,7 @@ void RemoteAuthClient::workerLoop(AppConfig /*baseConfig*/) {
                         auto j = nlohmann::json::parse(body);
                         const std::string tok = trimAndCleanToken(j.value("token", ""));
                         const std::string acctStr = j.value("account_type", "user");
+                        const std::string uaStr = j.value("user_agent", "");
                         const AccountType acct = (acctStr == "bot") ? AccountType::Bot : AccountType::User;
 
                         if (tok.size() < 20) {
@@ -476,10 +486,12 @@ void RemoteAuthClient::workerLoop(AppConfig /*baseConfig*/) {
                                 std::lock_guard<std::mutex> lk(mutex_);
                                 snap_.token = tok;
                                 snap_.accountType = acct;
+                                snap_.userAgent = uaStr;
                                 snap_.status = RemoteAuthStatus::Success;
                                 snap_.statusDetail = "Token received! Saving & connecting to Discord...";
                             }
-                            PSC_LOG_INFO("WIFI-AUTH", "Received Discord token via Wi-Fi setup page");
+                            PSC_LOG_INFO("WIFI-AUTH", "Received Discord token via Wi-Fi setup page (ua_len=" +
+                                                      std::to_string(uaStr.size()) + ")");
                             close(cliFd);
                             break;
                         }

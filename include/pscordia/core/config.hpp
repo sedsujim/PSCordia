@@ -29,6 +29,7 @@ struct AppConfig {
     std::string token;
     AccountType accountType = AccountType::User;
     int clientBuildNumber = 480000;
+    std::string userAgent;  // Optional: mirrored from phone/PC browser via Wi-Fi QR setup
     std::string locale = "en-US";
     std::string uiLanguage = "en";
     bool autoOpenStage = true;

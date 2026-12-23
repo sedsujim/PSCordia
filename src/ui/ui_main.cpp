@@ -299,6 +299,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
             view.qrAuth = remoteAuth.snapshot();
             if (view.qrAuth.status == RemoteAuthStatus::Success) {
                 const AccountType newAcct = remoteAuth.consumeAccountType();
+                const std::string newUa = remoteAuth.consumeUserAgent();
                 const std::string newTok = remoteAuth.consumeToken();
                 remoteAuth.stop();
                 if (!newTok.empty()) {
@@ -310,6 +311,9 @@ int main(int /*argc*/, char* /*argv*/[]) {
                     }
                     localCfg.token = newTok;
                     localCfg.accountType = newAcct;
+                    if (!newUa.empty()) {
+                        localCfg.userAgent = newUa;
+                    }
                     localCfg.clientBuildNumber = 480000;
                     localCfg.gatewayUrl = "wss://gateway.discord.gg/?v=9&encoding=json";
                     localCfg.restBaseUrl = "https://discord.com/api/v9";

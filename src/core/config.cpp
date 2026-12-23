@@ -116,6 +116,7 @@ bool loadConfig(const std::string& path, AppConfig& outConfig, std::string& outE
     if (outConfig.accountType == AccountType::User && outConfig.clientBuildNumber < 420000) {
         outConfig.clientBuildNumber = 480000;
     }
+    outConfig.userAgent = j.value("user_agent", "");
     outConfig.locale = j.value("locale", "en-US");
     if (j.contains("ui_language") && j["ui_language"].is_string()) {
         const std::string lang = j["ui_language"].get<std::string>();
@@ -185,6 +186,7 @@ bool saveConfig(const std::string& path, const AppConfig& config, std::string& o
         {"token", config.token},
         {"account_type", config.accountType == AccountType::Bot ? "bot" : "user"},
         {"client_build_number", config.clientBuildNumber},
+        {"user_agent", config.userAgent},
         {"locale", config.locale},
         {"ui_language", config.uiLanguage == "es" ? "es" : "en"},
         {"auto_open_stage", config.autoOpenStage},

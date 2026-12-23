@@ -1,5 +1,7 @@
 #include "pscordia/discord/auth_profile.hpp"
 
+#include <cstring>
+
 namespace pscordia {
 
 namespace {
@@ -9,6 +11,87 @@ constexpr const char* kDesktopUserAgent =
     "(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 
 constexpr const char* kBotUserAgent = "DiscordBot (https://github.com/pscordia, 0.1.0)";
+
+struct ParsedUa {
+    std::string os = "Windows";
+    std::string osVersion = "10";
+    std::string browser = "Chrome";
+    std::string browserVersion = "134.0.0.0";
+    std::string device;
+};
+
+std::string extractVersionAfter(const std::string& ua, const char* marker) {
+    const size_t pos = ua.find(marker);
+    if (pos == std::string::npos) {
+        return {};
+    }
+    size_t i = pos + std::strlen(marker);
+    std::string out;
+    while (i < ua.size()) {
+        const char c = ua[i];
+        if ((c >= '0' && c <= '9') || c == '.' || c == '_') {
+            out.push_back(c == '_' ? '.' : c);
+            ++i;
+        } else {
+            break;
+        }
+    }
+    return out;
+}
+
+ParsedUa parseUserAgentProfile(const std::string& ua) {
+    ParsedUa p;
+    if (ua.empty()) {
+        return p;
+    }
+
+    // OS detection matching Discord web's platform.js
+    if (ua.find("Android") != std::string::npos) {
+        p.os = "Android";
+        p.osVersion = extractVersionAfter(ua, "Android ");
+        if (p.osVersion.empty()) p.osVersion = "10";
+    } else if (ua.find("iPhone") != std::string::npos || ua.find("iPad") != std::string::npos) {
+        p.os = "iOS";
+        p.osVersion = extractVersionAfter(ua, "OS ");
+        if (p.osVersion.empty()) p.osVersion = "17.0";
+    } else if (ua.find("Mac OS X") != std::string::npos) {
+        p.os = "Mac OS X";
+        p.osVersion = extractVersionAfter(ua, "Mac OS X ");
+        if (p.osVersion.empty()) p.osVersion = "10.15.7";
+    } else if (ua.find("Windows NT") != std::string::npos) {
+        p.os = "Windows";
+        p.osVersion = "10";
+    } else if (ua.find("Linux") != std::string::npos) {
+        p.os = "Linux";
+        p.osVersion = "";
+    }
+
+    // Browser detection
+    if (ua.find("Edg/") != std::string::npos) {
+        p.browser = "Edge";
+        p.browserVersion = extractVersionAfter(ua, "Edg/");
+    } else if (ua.find("EdgA/") != std::string::npos) {
+        p.browser = "Edge";
+        p.browserVersion = extractVersionAfter(ua, "EdgA/");
+    } else if (ua.find("Firefox/") != std::string::npos) {
+        p.browser = "Firefox";
+        p.browserVersion = extractVersionAfter(ua, "Firefox/");
+    } else if (ua.find("Chrome/") != std::string::npos) {
+        p.browser = "Chrome";
+        p.browserVersion = extractVersionAfter(ua, "Chrome/");
+    } else if (ua.find("CriOS/") != std::string::npos) {
+        p.browser = "Chrome";
+        p.browserVersion = extractVersionAfter(ua, "CriOS/");
+    } else if (ua.find("Version/") != std::string::npos && ua.find("Safari/") != std::string::npos) {
+        p.browser = "Safari";
+        p.browserVersion = extractVersionAfter(ua, "Version/");
+    }
+
+    if (p.browserVersion.empty()) {
+        p.browserVersion = "134.0.0.0";
+    }
+    return p;
+}
 
 }  // namespace
 
@@ -67,7 +150,10 @@ std::string AuthProfile::authorizationHeaderValue() const {
 }
 
 std::string AuthProfile::userAgent() const {
-    return config_.accountType == AccountType::Bot ? kBotUserAgent : kDesktopUserAgent;
+    if (config_.accountType == AccountType::Bot) {
+        return kBotUserAgent;
+    }
+    return config_.userAgent.empty() ? std::string(kDesktopUserAgent) : config_.userAgent;
 }
 
 std::string AuthProfile::superPropertiesBase64() const {
@@ -75,14 +161,16 @@ std::string AuthProfile::superPropertiesBase64() const {
 }
 
 nlohmann::json AuthProfile::buildClientPropertiesJson() const {
+    const std::string ua = config_.userAgent.empty() ? std::string(kDesktopUserAgent) : config_.userAgent;
+    const ParsedUa parsed = parseUserAgentProfile(ua);
     return nlohmann::json{
-        {"os", "Windows"},
-        {"browser", "Chrome"},
-        {"device", ""},
+        {"os", parsed.os},
+        {"browser", parsed.browser},
+        {"device", parsed.device},
         {"system_locale", config_.locale},
-        {"browser_user_agent", kDesktopUserAgent},
-        {"browser_version", "134.0.0.0"},
-        {"os_version", "10"},
+        {"browser_user_agent", ua},
+        {"browser_version", parsed.browserVersion},
+        {"os_version", parsed.osVersion},
         {"referrer", ""},
         {"referring_domain", ""},
         {"referrer_current", ""},

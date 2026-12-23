@@ -722,7 +722,13 @@ void GatewayClient::handlePayload(const std::vector<uint8_t>& rawPayload) {
         }
         const auto ident = auth_.buildGatewayIdentifyPayload();
         ws_.sendText(ident.dump());
-        PSC_LOG_INFO("GW", "Sent OP 2 Identify");
+        std::string osTag = "unknown";
+        std::string brTag = "unknown";
+        if (ident.contains("d") && ident["d"].contains("properties") && ident["d"]["properties"].is_object()) {
+            osTag = ident["d"]["properties"].value("os", "unknown");
+            brTag = ident["d"]["properties"].value("browser", "unknown");
+        }
+        PSC_LOG_INFO("GW", "Sent OP 2 Identify (os=" + osTag + " browser=" + brTag + ")");
         return;
     }
 

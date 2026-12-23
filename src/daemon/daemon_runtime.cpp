@@ -667,7 +667,8 @@ void DaemonRuntime::runLoop() {
                     const bool audioPortChanged = (newCfg.audio.outputPort != config.audio.outputPort);
                     const bool tokenChanged = (newCfg.token != config.token ||
                                                newCfg.accountType != config.accountType ||
-                                               newCfg.gatewayUrl != config.gatewayUrl);
+                                               newCfg.gatewayUrl != config.gatewayUrl ||
+                                               newCfg.userAgent != config.userAgent);
                     config = newCfg;
                     if (manageAudio_ && audioPortChanged) {
                         PSC_LOG_INFO("DAEMON", std::string("Re-opening Ps4Audio for port=") +

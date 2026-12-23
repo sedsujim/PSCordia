@@ -33,6 +33,7 @@ struct RemoteAuthSnapshot {
     std::string statusDetail;
     std::string token;
     AccountType accountType = AccountType::User;
+    std::string userAgent;
 };
 
 /**
@@ -55,6 +56,7 @@ public:
     RemoteAuthSnapshot snapshot() const;
     std::string consumeToken();
     AccountType consumeAccountType() const;
+    std::string consumeUserAgent() const;
 
 private:
     void workerLoop(AppConfig baseConfig);
