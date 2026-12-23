@@ -553,6 +553,9 @@ DirectLoginResult performDiscordAuthPost(const AppConfig& baseCfg,
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    if (!userCfg.proxyUrl.empty()) {
+        curl_easy_setopt(curl, CURLOPT_PROXY, userCfg.proxyUrl.c_str());
+    }
     if (userCfg.verifyTls && !caPath.empty()) {
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);

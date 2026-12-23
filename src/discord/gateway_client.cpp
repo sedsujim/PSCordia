@@ -167,7 +167,7 @@ void GatewayClient::runLoop() {
 
             std::string err;
             const std::string caPath = resolveCaBundlePath();
-            if (!ws_.connect(config_.gatewayUrl, caPath, config_.verifyTls, auth_.userAgent(), err)) {
+            if (!ws_.connect(config_.gatewayUrl, caPath, config_.verifyTls, auth_.userAgent(), err, config_.proxyUrl)) {
                 PSC_LOG_ERROR("GW", "Connect failed: " + err);
                 if (callbacks_.onStatus) {
                     callbacks_.onStatus(ConnectionStatus::Error);

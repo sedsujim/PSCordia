@@ -17,6 +17,7 @@ public:
     bool initAfterSdl();
     void shutdown();
     void bootstrapDataAssets();
+    bool isDaemonInstalled(const char* titleId) const;
     bool tryLaunchDaemon(const char* titleId);
     [[noreturn]] void exitApp();
 

@@ -120,6 +120,71 @@ bool connectTcpIpv4(const std::string& host,
     return false;
 }
 
+bool connectTcpViaHttpProxy(const std::string& proxyUrl,
+                            const std::string& targetHost,
+                            const std::string& targetPort,
+                            int& outFd,
+                            std::string& outResolvedIp,
+                            std::string& outError) {
+    std::string rest = proxyUrl;
+    if (rest.rfind("http://", 0) == 0) rest = rest.substr(7);
+    else if (rest.rfind("https://", 0) == 0) rest = rest.substr(8);
+    const size_t slash = rest.find('/');
+    if (slash != std::string::npos) rest = rest.substr(0, slash);
+    // Strip optional user:pass@ (basic auth could be added later if needed)
+    std::string authHeader;
+    const size_t at = rest.rfind('@');
+    if (at != std::string::npos) {
+        const std::string creds = rest.substr(0, at);
+        rest = rest.substr(at + 1);
+        authHeader = "Proxy-Authorization: Basic " + AuthProfile::base64Encode(creds) + "\r\n";
+    }
+    const size_t colon = rest.rfind(':');
+    const std::string pHost = (colon != std::string::npos) ? rest.substr(0, colon) : rest;
+    const std::string pPort = (colon != std::string::npos) ? rest.substr(colon + 1) : "8080";
+    if (pHost.empty() || pPort.empty()) {
+        outError = "Invalid proxy_url: " + proxyUrl;
+        return false;
+    }
+
+    if (!connectTcpIpv4(pHost, pPort, outFd, outResolvedIp, outError)) {
+        return false;
+    }
+
+    const std::string req =
+        "CONNECT " + targetHost + ":" + targetPort + " HTTP/1.1\r\n"
+        "Host: " + targetHost + ":" + targetPort + "\r\n" +
+        authHeader + "\r\n";
+    size_t sent = 0;
+    while (sent < req.size()) {
+        const ssize_t n = send(outFd, req.data() + sent, req.size() - sent, 0);
+        if (n <= 0) {
+            close(outFd);
+            outFd = -1;
+            outError = "Failed sending HTTP CONNECT to proxy";
+            return false;
+        }
+        sent += static_cast<size_t>(n);
+    }
+
+    std::string resp;
+    resp.reserve(256);
+    char ch = 0;
+    while (resp.size() < 4096) {
+        const ssize_t n = recv(outFd, &ch, 1, 0);
+        if (n <= 0) break;
+        resp.push_back(ch);
+        if (resp.size() >= 4 && resp.compare(resp.size() - 4, 4, "\r\n\r\n") == 0) break;
+    }
+    if (resp.find(" 200 ") == std::string::npos) {
+        close(outFd);
+        outFd = -1;
+        outError = "Proxy CONNECT rejected: " + resp.substr(0, resp.find("\r\n"));
+        return false;
+    }
+    return true;
+}
+
 std::string toLowerAscii(std::string s) {
     for (char& c : s) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -182,7 +247,8 @@ bool TlsWebSocket::connect(const std::string& wssUrl,
                            const std::string& caBundlePath,
                            bool verifyTls,
                            const std::string& userAgent,
-                           std::string& outError) {
+                           std::string& outError,
+                           const std::string& httpProxyUrl) {
     close(1000);
     if (!impl_) {
         impl_ = new Impl();
@@ -213,11 +279,21 @@ bool TlsWebSocket::connect(const std::string& wssUrl,
         return false;
     }
 
-    PSC_LOG_INFO("WS", "[2/7] IPv4 DNS + TCP connect to " + host + ":" + port);
     int tcpFd = -1;
     std::string resolvedIp;
-    if (!connectTcpIpv4(host, port, tcpFd, resolvedIp, outError)) {
-        return false;
+    const bool useHttpProxy = !httpProxyUrl.empty() &&
+                              (httpProxyUrl.rfind("http://", 0) == 0 || httpProxyUrl.rfind("https://", 0) == 0 ||
+                               httpProxyUrl.find("://") == std::string::npos);
+    if (useHttpProxy) {
+        PSC_LOG_INFO("WS", "[2/7] HTTP CONNECT proxy " + httpProxyUrl + " -> " + host + ":" + port);
+        if (!connectTcpViaHttpProxy(httpProxyUrl, host, port, tcpFd, resolvedIp, outError)) {
+            return false;
+        }
+    } else {
+        PSC_LOG_INFO("WS", "[2/7] IPv4 DNS + TCP connect to " + host + ":" + port);
+        if (!connectTcpIpv4(host, port, tcpFd, resolvedIp, outError)) {
+            return false;
+        }
     }
     impl_->net.fd = tcpFd;
     PSC_LOG_INFO("WS", "[2/7] TCP connected ip=" + resolvedIp + " fd=" + std::to_string(tcpFd));

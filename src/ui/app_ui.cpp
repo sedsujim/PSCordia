@@ -1340,6 +1340,22 @@ void AppUi::render(const UiViewState& state, const AvatarCache* avatars) {
                 drawText(bodyText, kChatX + 82, my + 2, kColBody, fontRegular_, msgTextW);
             }
         }
+        // Discord-style channel welcome banner above messages when there's vertical room
+        if (my > chatTopY + 140 && !activeChanName.empty()) {
+            const int wy = std::max(chatTopY + 24, my - 126);
+            drawFilledCircle(kChatX + 54, wy + 28, 28, kColHover);
+            drawText(activeIsDm ? "@" : "#", kChatX + 43, wy + 13, kColText, fontTitle_);
+            drawText(std::string(tr(es, "Welcome to ", "Bienvenido a ")) +
+                         (activeIsDm ? "@" : "#") + activeChanName + "!",
+                     kChatX + 98, wy + 6, kColText, fontTitle_, kChatW - 140);
+            drawText(activeIsDm
+                         ? tr(es, "This is the beginning of your direct message history.",
+                              "Este es el comienzo de tu historial de mensajes directos.")
+                         : tr(es, "This is the start of the channel. Press [X] in Chat pane to send a message.",
+                              "Este es el comienzo del canal. Pulsa [X] en Chat para escribir un mensaje."),
+                     kChatX + 98, wy + 40, kColMuted, fontSmall_, kChatW - 140);
+            drawRect(kChatX + 26, wy + 80, kChatW - 52, 1, kColDivider);
+        }
     } else {
         drawText(activeChanName.empty()
                      ? tr(es, "Pick Direct Messages (top icon) or a server on the left with D-Pad + [X].",

@@ -38,7 +38,8 @@ public:
                  const std::string& caBundlePath,
                  bool verifyTls,
                  const std::string& userAgent,
-                 std::string& outError);
+                 std::string& outError,
+                 const std::string& httpProxyUrl = "");
 
     void close(uint16_t code = 1000);
     bool isConnected() const { return connected_; }

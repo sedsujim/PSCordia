@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <curl/curl.h>
 #include <fstream>
 #include <sys/stat.h>
 
@@ -70,6 +71,7 @@ bool Ps4System::initAfterSdl() {
 #endif
 
     bootstrapDataAssets();
+    curl_global_init(CURL_GLOBAL_DEFAULT);
     initialized_ = true;
     PSC_LOG_INFO("UI-SYS", "Ps4System initialized (after SDL2)");
     return true;
@@ -120,8 +122,23 @@ void Ps4System::shutdown() {
 #endif
 }
 
+bool Ps4System::isDaemonInstalled(const char* titleId) const {
+    if (!titleId || !*titleId) {
+        return false;
+    }
+    const std::string path = std::string("/system/vsh/app/") + titleId + "/eboot.bin";
+    struct stat st {};
+    return stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 16384;
+}
+
 bool Ps4System::tryLaunchDaemon(const char* titleId) {
     if (!titleId || !*titleId) {
+        return false;
+    }
+    // Never call sceSystemServiceLaunchApp / libSceLncUtil if PSCD00002 is not installed!
+    // Otherwise Orbis OS pops up CE-40841-7 ("Cannot start the application") on FW 9.00 / 10.01+.
+    if (!isDaemonInstalled(titleId)) {
+        PSC_LOG_INFO("UI-SYS", std::string("Daemon ") + titleId + " not installed in /system/vsh/app; using embedded mode");
         return false;
     }
 #ifdef __PS4__

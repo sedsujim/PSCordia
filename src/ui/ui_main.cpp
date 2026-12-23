@@ -186,6 +186,11 @@ int main(int /*argc*/, char* /*argv*/[]) {
         openQrLogin();
     }
 
+    const bool daemonInstalled = sys.isDaemonInstalled("PSCD00002");
+    if (!daemonInstalled) {
+        triedDaemonLaunch = true;
+    }
+
     while (running) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
@@ -196,13 +201,14 @@ int main(int /*argc*/, char* /*argv*/[]) {
 
         const uint64_t nowMs = SDL_GetTicks64();
         ipcClient.update(nowMs);
-        if (!ipcClient.isConnected() && !triedDaemonLaunch && (nowMs - uiStartMs) >= 500) {
+        if (daemonInstalled && !ipcClient.isConnected() && !triedDaemonLaunch && (nowMs - uiStartMs) >= 500) {
             triedDaemonLaunch = true;
             sys.tryLaunchDaemon("PSCD00002");
         }
-        if (!ipcClient.isConnected() && !embeddedDaemon.isRunning() && (nowMs - uiStartMs) >= 5500) {
-            PSC_LOG_INFO("UI-MAIN", "No external pscordiad detected; starting embedded DaemonRuntime fallback");
-            embeddedDaemon.start(sys.userId(), true);
+        const uint64_t fallbackDelayMs = daemonInstalled ? 5000u : 200u;
+        if (!ipcClient.isConnected() && !embeddedDaemon.isRunning() && (nowMs - uiStartMs) >= fallbackDelayMs) {
+            PSC_LOG_INFO("UI-MAIN", "Starting embedded DaemonRuntime (no external PSCD00002 connected)");
+            embeddedDaemon.start(sys.userId(), true, true);
         }
         view.daemonConnected = ipcClient.isConnected();
         view.daemonIsExternal = view.daemonConnected && !embeddedDaemon.isRunning();
@@ -736,6 +742,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
 
                 if (pad.justPressed(PadButton::Cross) && view.daemonConnected) {
                     if (view.activePane == UiPane::Guilds) {
+                        view.bannerError.clear();
                         if (view.selectedGuildIdx == 0) {
                             ipcClient.sendCommand(ipc::makeCmdSelectGuild("@me"));
                             view.activePane = UiPane::Channels;
@@ -748,6 +755,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
                     } else if (view.activePane == UiPane::Channels &&
                                view.selectedChannelIdx >= 0 &&
                                view.selectedChannelIdx < static_cast<int>(view.snapshot.channels.size())) {
+                        view.bannerError.clear();
                         const auto& ch = view.snapshot.channels[static_cast<size_t>(view.selectedChannelIdx)];
                         if (ch.isVoiceLike()) {
                             ipcClient.sendCommand(ipc::makeCmdJoinVoice(view.snapshot.activeGuildId, ch.id));

@@ -3,11 +3,14 @@
 
 #include <algorithm>
 #include <curl/curl.h>
+#include <mutex>
 #include <nlohmann/json.hpp>
 
 namespace pscordia {
 
 namespace {
+
+std::once_flag gCurlInitOnce;
 
 size_t writeCallback(char* ptr, size_t size, size_t nmemb, void* userdata) {
     auto* out = static_cast<std::string*>(userdata);
@@ -19,12 +22,10 @@ size_t writeCallback(char* ptr, size_t size, size_t nmemb, void* userdata) {
 
 RestClient::RestClient(const AppConfig& config)
     : config_(config), auth_(config) {
-    curl_global_init(CURL_GLOBAL_DEFAULT);
+    std::call_once(gCurlInitOnce, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
 }
 
-RestClient::~RestClient() {
-    curl_global_cleanup();
-}
+RestClient::~RestClient() = default;
 
 void RestClient::updateConfig(const AppConfig& config) {
     config_ = config;
@@ -52,6 +53,10 @@ bool RestClient::request(const std::string& method,
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &outResponseBody);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    if (!config_.proxyUrl.empty()) {
+        curl_easy_setopt(curl, CURLOPT_PROXY, config_.proxyUrl.c_str());
+    }
 
     const std::string caBundle = resolveCaBundlePath();
     if (config_.verifyTls && !caBundle.empty()) {

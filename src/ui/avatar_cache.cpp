@@ -59,6 +59,9 @@ void applyCircularAlphaMask(std::vector<uint8_t>& rgba, int w, int h) {
             const float dist = std::sqrt(dx * dx + dy * dy);
             const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4u;
             if (dist >= radius) {
+                rgba[idx + 0] = 0;
+                rgba[idx + 1] = 0;
+                rgba[idx + 2] = 0;
                 rgba[idx + 3] = 0;
             } else if (dist > inner) {
                 const float t = (radius - dist) / (radius - inner);
@@ -222,17 +225,22 @@ void AvatarCache::pumpUploads(SDL_Renderer* renderer) {
         if (item.width <= 0 || item.height <= 0 || item.rgba.empty()) {
             continue;
         }
-        SDL_Texture* tex = SDL_CreateTexture(
-            renderer,
-            SDL_PIXELFORMAT_ABGR8888,
-            SDL_TEXTUREACCESS_STATIC,
+        SDL_Surface* surf = SDL_CreateRGBSurfaceWithFormatFrom(
+            const_cast<uint8_t*>(item.rgba.data()),
             item.width,
-            item.height);
+            item.height,
+            32,
+            item.width * 4,
+            SDL_PIXELFORMAT_RGBA32);
+        if (!surf) {
+            continue;
+        }
+        SDL_Texture* tex = SDL_CreateTextureFromSurface(renderer, surf);
+        SDL_FreeSurface(surf);
         if (!tex) {
             continue;
         }
         SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-        SDL_UpdateTexture(tex, nullptr, item.rgba.data(), item.width * 4);
 
         auto it = textures_.find(item.userId);
         if (it != textures_.end()) {

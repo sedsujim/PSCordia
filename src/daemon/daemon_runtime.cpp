@@ -37,14 +37,16 @@ DaemonRuntime::~DaemonRuntime() {
     stop();
 }
 
-bool DaemonRuntime::start(int32_t userId, bool manageAudio) {
+bool DaemonRuntime::start(int32_t userId, bool manageAudio, bool isEmbedded) {
     if (running_.exchange(true)) {
         return true;
     }
     userId_ = userId;
     manageAudio_ = manageAudio;
-    PSC_LOG_INFO("DAEMON", "Spawning DaemonRuntime worker thread...");
-    if (!worker_.start([this]() { runLoop(); })) {
+    isEmbedded_ = isEmbedded;
+    PSC_LOG_INFO("DAEMON", std::string("Spawning DaemonRuntime worker thread (embedded=") +
+                           (isEmbedded_ ? "1" : "0") + ")...");
+    if (!worker_.start([this]() { runLoop(); }, 1024u * 1024u)) {
         PSC_LOG_ERROR("DAEMON", "DaemonRuntime worker_.start() failed");
         running_.store(false);
         return false;
@@ -103,7 +105,9 @@ void DaemonRuntime::runLoop() {
     std::string voiceSessionId;
     ActiveGameInfo activeGame;
     Ps4GameTracker gameTracker;
-    gameTracker.init();
+    if (!isEmbedded_) {
+        gameTracker.init();
+    }
     state.configLoaded = configOk;
     state.configError = cfgErr;
     state.daveEnabled = DaveSession::isCompiledWithDave();
@@ -725,7 +729,7 @@ void DaemonRuntime::runLoop() {
         const auto gameElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastGamePoll).count();
         if (gameElapsedMs < 0) {
             lastGamePoll = now;
-        } else if (gameElapsedMs >= 5000) {
+        } else if (!isEmbedded_ && gameElapsedMs >= 5000) {
             lastGamePoll = now;
             const int64_t nowEpochMs = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
             ActiveGameInfo curGame;

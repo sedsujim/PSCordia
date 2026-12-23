@@ -35,6 +35,7 @@ struct AppConfig {
     bool autoOpenStage = true;
     std::string gatewayUrl = "wss://gateway.discord.gg/?v=9&encoding=json";
     std::string restBaseUrl = "https://discord.com/api/v9";
+    std::string proxyUrl;   // Optional HTTP/SOCKS5 proxy (e.g. "http://192.168.1.50:8080") for blocked regions
     uint16_t ipcPort = 41907;
     bool verifyTls = true;
     bool logToFile = true;

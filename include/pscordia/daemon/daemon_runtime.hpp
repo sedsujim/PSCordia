@@ -20,7 +20,7 @@ public:
     DaemonRuntime(const DaemonRuntime&) = delete;
     DaemonRuntime& operator=(const DaemonRuntime&) = delete;
 
-    bool start(int32_t userId, bool manageAudio = true);
+    bool start(int32_t userId, bool manageAudio = true, bool isEmbedded = false);
     void stop();
     bool isRunning() const { return running_.load(std::memory_order_relaxed); }
 
@@ -30,6 +30,7 @@ private:
     std::atomic<bool> running_{false};
     int32_t userId_ = 0;
     bool manageAudio_ = true;
+    bool isEmbedded_ = false;
     LargeStackThread worker_;
 };
 

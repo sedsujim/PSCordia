@@ -133,6 +133,7 @@ bool loadConfig(const std::string& path, AppConfig& outConfig, std::string& outE
         : "https://discord.com/api/v9";
     outConfig.gatewayUrl = j.value("gateway_url", defaultGw);
     outConfig.restBaseUrl = j.value("rest_base_url", defaultRest);
+    outConfig.proxyUrl = j.value("proxy_url", "");
     if (outConfig.accountType == AccountType::User &&
         outConfig.gatewayUrl == "wss://gateway.discord.gg/?v=10&encoding=json") {
         outConfig.gatewayUrl = "wss://gateway.discord.gg/?v=9&encoding=json";
@@ -192,6 +193,7 @@ bool saveConfig(const std::string& path, const AppConfig& config, std::string& o
         {"auto_open_stage", config.autoOpenStage},
         {"gateway_url", config.gatewayUrl},
         {"rest_base_url", config.restBaseUrl},
+        {"proxy_url", config.proxyUrl},
         {"ipc_port", config.ipcPort},
         {"verify_tls", config.verifyTls},
         {"log_to_file", config.logToFile},
