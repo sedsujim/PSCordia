@@ -13,6 +13,7 @@
 #include <vector>
 
 #ifdef __PS4__
+#include <orbis/Sysmodule.h>
 #include <orbis/libkernel.h>
 #endif
 
@@ -181,24 +182,75 @@ bool Ps4VideoCapture::runAvcapBackend() {
     using ReadVideoFn = int (*)(void*, void*, size_t, void*, int);
     using SetInfoFn = int (*)(void*, unsigned, const void*, size_t);
 
-    const char* loadedPath = "/system/common/lib/libSceAvcap.sprx";
-    int32_t mod = static_cast<int32_t>(sceKernelLoadStartModule(loadedPath, 0, nullptr, 0, nullptr, nullptr));
-    if (mod < 0) {
-        loadedPath = "/system/priv/lib/libSceAvcap.sprx";
-        mod = static_cast<int32_t>(sceKernelLoadStartModule(loadedPath, 0, nullptr, 0, nullptr, nullptr));
+    auto findLoadedAvcapModule = [&]() -> int32_t {
+        OrbisKernelModule mods[256] {};
+        size_t modCount = 0;
+        if (sceKernelGetModuleList(mods, 256, &modCount) < 0) {
+            return -1;
+        }
+        if (modCount > 256) modCount = 256;
+        for (size_t i = 0; i < modCount; ++i) {
+            OrbisKernelModuleInfo mi {};
+            mi.size = sizeof(mi);
+            if (sceKernelGetModuleInfo(mods[i], &mi) == 0) {
+                if (std::strstr(mi.name, "Avcap") != nullptr ||
+                    std::strstr(mi.name, "avcap") != nullptr) {
+                    PSC_LOG_INFO("VCAP", std::string("Found loaded module: ") + mi.name +
+                                 " handle=" + std::to_string(mods[i]));
+                    return static_cast<int32_t>(mods[i]);
+                }
+            }
+        }
+        return -1;
+    };
+
+    const uint32_t sysRc = sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_AV_CAPTURE);
+    {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "LoadModuleInternal(AV_CAPTURE)=0x%08X inSandbox=%d",
+                      static_cast<unsigned>(sysRc), sceKernelIsInSandbox());
+        PSC_LOG_INFO("VCAP", buf);
     }
+
+    int32_t mod = findLoadedAvcapModule();
+    int32_t lastLoadRc = static_cast<int32_t>(sysRc);
+
     if (mod < 0) {
-        loadedPath = "libSceAvcap.sprx";
-        mod = static_cast<int32_t>(sceKernelLoadStartModule(loadedPath, 0, nullptr, 0, nullptr, nullptr));
+        std::vector<std::string> candidates;
+        const char* sb = sceKernelGetFsSandboxRandomWord();
+        if (sb && sb[0] != '\0') {
+            const std::string pfx = std::string("/") + sb;
+            candidates.push_back(pfx + "/priv/lib/libSceAvcap.sprx");
+            candidates.push_back(pfx + "/priv/lib/libSceAvcap2.sprx");
+            candidates.push_back(pfx + "/common/lib/libSceAvcap.sprx");
+            candidates.push_back(pfx + "/common/lib/libSceAvcap2.sprx");
+        }
+        candidates.push_back("/system/priv/lib/libSceAvcap.sprx");
+        candidates.push_back("/system/priv/lib/libSceAvcap2.sprx");
+        candidates.push_back("/system/common/lib/libSceAvcap.sprx");
+        candidates.push_back("/system/common/lib/libSceAvcap2.sprx");
+        candidates.push_back("libSceAvcap.sprx");
+        candidates.push_back("libSceAvcap2.sprx");
+
+        for (const auto& path : candidates) {
+            const int32_t rc = static_cast<int32_t>(
+                sceKernelLoadStartModule(path.c_str(), 0, nullptr, 0, nullptr, nullptr));
+            if (rc >= 0) {
+                mod = rc;
+                PSC_LOG_INFO("VCAP", "Loaded " + path + " mod=" + std::to_string(mod));
+                break;
+            }
+            lastLoadRc = rc;
+        }
     }
+
     if (mod < 0) {
         char buf[96];
-        std::snprintf(buf, sizeof(buf), "libSceAvcap.sprx load failed rc=0x%08X", static_cast<unsigned>(mod));
+        std::snprintf(buf, sizeof(buf), "libSceAvcap load failed rc=0x%08X", static_cast<unsigned>(lastLoadRc));
         lastAvcapError_ = buf;
         PSC_LOG_WARN("VCAP", buf);
         return false;
     }
-    PSC_LOG_INFO("VCAP", std::string("Loaded ") + loadedPath + " mod=" + std::to_string(mod));
 
     auto resolveSym = [&](const char* name) -> void* {
         void* addr = nullptr;
@@ -217,8 +269,13 @@ bool Ps4VideoCapture::runAvcapBackend() {
     auto fnSetInfo = reinterpret_cast<SetInfoFn>(resolveSym("sceVshAvcapSetInfo"));
 
     if (!fnInit || !fnTerm || !fnOpen || !fnStart || !fnStop || !fnClose || !fnGetInfo || !fnRead || !fnSetInfo) {
-        lastAvcapError_ = "Missing sceVshAvcap exports";
-        PSC_LOG_WARN("VCAP", "Missing required sceVshAvcap exports in libSceAvcap.sprx");
+        char buf[160];
+        std::snprintf(buf, sizeof(buf),
+                      "Missing sceVshAvcap exports (init=%d open=%d start=%d read=%d getInfo=%d setInfo=%d)",
+                      fnInit != nullptr, fnOpen != nullptr, fnStart != nullptr,
+                      fnRead != nullptr, fnGetInfo != nullptr, fnSetInfo != nullptr);
+        lastAvcapError_ = buf;
+        PSC_LOG_WARN("VCAP", buf);
         return false;
     }
 

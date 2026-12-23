@@ -39,6 +39,7 @@ bool Ps4DaemonSystem::init() {
     loadIntMod("NETCTL", ORBIS_SYSMODULE_INTERNAL_NETCTL);
     loadIntMod("AUDIOOUT", ORBIS_SYSMODULE_INTERNAL_AUDIOOUT);
     loadIntMod("AUDIOIN", ORBIS_SYSMODULE_INTERNAL_AUDIOIN);
+    loadIntMod("AV_CAPTURE", ORBIS_SYSMODULE_INTERNAL_AV_CAPTURE);
 
     const int32_t regRc = sceSystemServiceRegisterDaemon();
     {
