@@ -614,8 +614,8 @@ void AppUi::renderVoiceStageGrid(const UiViewState& state, const AvatarCache* av
                             : tr(es, "MIC LIVE [Square]", "MICRO ACTIVO [Cuad]"),
               snap.micMuted ? kColRed : kColGreen);
 
-    drawText(tr(es, "[D-Pad] Select   |   [L1/R1] User Vol   |   [Tri] Mute User   |   [X] Watch Stream   |   [L2] Chat   |   [Circle] Leave Voice",
-                "[D-Pad] Elegir   |   [L1/R1] Vol Usuario   |   [Tri] Mute Usuario   |   [X] Ver Stream   |   [L2] Chat   |   [Circulo] Salir Voz"),
+    drawText(tr(es, "[D-Pad] Select   |   [L1/R1] User Vol   |   [Tri] Mute User   |   [X] Watch Stream   |   [R2] Go Live   |   [L2] Chat   |   [Circle] Leave Voice",
+                "[D-Pad] Elegir   |   [L1/R1] Vol Usuario   |   [Tri] Mute Usuario   |   [X] Ver Stream   |   [R2] Go Live   |   [L2] Chat   |   [Circulo] Salir Voz"),
              280, kHeight - 54, kColMuted, fontSmall_, kWidth - 310);
 
     renderOverlays(state);
@@ -1260,6 +1260,13 @@ void AppUi::render(const UiViewState& state, const AvatarCache* avatars) {
     }
 
     // Right status badges inside Chat Top Bar
+    if (snap.streamStatus == StreamStatus::Broadcasting) {
+        drawBadge(kWidth - 716, 14, 154, 32, kColRedSoft, kColRed,
+                  tr(es, "LIVE [R2]", "EN VIVO [R2]"), kColRed);
+    } else if (snap.voiceStatus == VoiceStatus::Connected) {
+        drawBadge(kWidth - 716, 14, 154, 32, kColHover, kColBlurple,
+                  tr(es, "[R2] Go Live", "[R2] Go Live"), kColAccentText);
+    }
     drawBadge(kWidth - 548, 14, 186, 32,
               state.daemonIsExternal ? kColGreenSoft : (state.daemonConnected ? kColYellowSoft : kColRedSoft),
               state.daemonIsExternal ? kColGreen : (state.daemonConnected ? kColYellow : kColRed),
@@ -1400,8 +1407,8 @@ void AppUi::render(const UiViewState& state, const AvatarCache* avatars) {
     drawRect(0, kBodyBottom, kWidth, kFooterH, kColRail);
     drawRect(0, kBodyBottom, kWidth, 1, kColHairline);
     drawText(tr(es,
-                "[L1/R1] Pane   |   [X] Select / Type   |   [Tri] Mute Mic   |   [Sq] Streams   |   [L2] Voice Stage   |   [L3] Settings   |   [R3] Login   |   [Circle] Back / Leave   |   [OPT] Logs",
-                "[L1/R1] Panel   |   [X] Elegir / Escribir   |   [Tri] Mute Mic   |   [Cuad] Streams   |   [L2] Stage Voz   |   [L3] Ajustes   |   [R3] Sesion   |   [Circ] Volver / Salir   |   [OPT] Logs"),
+                "[L1/R1] Pane  |  [X] Select/Type  |  [Tri] Mute  |  [Sq] Streams  |  [R2] Go Live  |  [L2] Stage  |  [L3] Settings  |  [R3] Login  |  [Circ] Back  |  [OPT] Logs",
+                "[L1/R1] Panel  |  [X] Elegir/Escr  |  [Tri] Mute  |  [Cuad] Streams  |  [R2] Go Live  |  [L2] Stage  |  [L3] Ajustes  |  [R3] Sesion  |  [Circ] Salir  |  [OPT] Logs"),
              24, kBodyBottom + 10, kColSubtle, fontSmall_, kWidth - 48);
 
     animInitialized_ = true;

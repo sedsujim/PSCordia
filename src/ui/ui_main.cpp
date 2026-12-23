@@ -668,9 +668,14 @@ int main(int /*argc*/, char* /*argv*/[]) {
                 if (pad.justPressed(PadButton::L2)) {
                     view.voiceStageMode = false;
                 }
-                if (pad.justPressed(PadButton::R2)) {
-                    view.showStreamOverlay = true;
-                    view.selectedStreamIdx = 0;
+                if (pad.justPressed(PadButton::R2) && view.daemonConnected) {
+                    if (view.snapshot.streamStatus == StreamStatus::Broadcasting) {
+                        ipcClient.sendCommand(ipc::makeCmdStopStream());
+                    } else if (view.snapshot.voiceStatus == VoiceStatus::Connected) {
+                        ipcClient.sendCommand(ipc::makeCmdStartGoLive());
+                    } else {
+                        view.bannerError = "Conecta a un canal de voz antes de usar Go Live";
+                    }
                 }
                 if (pad.justPressed(PadButton::Circle) && view.daemonConnected) {
                     ipcClient.sendCommand(ipc::makeCmdLeaveVoice());

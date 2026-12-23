@@ -261,6 +261,9 @@ void DaemonRuntime::runLoop() {
             state.activeStreamKey = skey;
             state.activeStreamLabel = slabel;
         }
+        if (sst == StreamStatus::Broadcasting && !skey.empty() && gateway) {
+            gateway->sendStreamSetPaused(skey, false);
+        }
         ipcServer->broadcast(ipc::makeEventStreamStatus(sst, skey, slabel));
     });
     stream->setErrorCallback([&](const std::string& errMsg) {

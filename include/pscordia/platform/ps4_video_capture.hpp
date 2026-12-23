@@ -49,6 +49,7 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> keyframeRequested_{true};
     std::string backendName_;
+    std::string lastAvcapError_;
     LargeStackThread worker_;
 };
 

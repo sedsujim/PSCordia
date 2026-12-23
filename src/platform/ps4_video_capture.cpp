@@ -22,12 +22,13 @@ namespace {
 
 int64_t nowCaptureMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+        std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-void buildAvcapVideoRequest(uint32_t req[66], int height, int bitrateKbps) {
+void buildAvcapVideoRequest(uint32_t req[66], int height, int fps, int bitrateKbps) {
     std::memset(req, 0, 0x108);
     const uint32_t h = (height == 1080) ? 1080u : 720u;
+    const uint32_t f = (fps >= 50) ? 60u : 30u;
     const uint32_t bitrate = static_cast<uint32_t>(std::max(1000, std::min(15000, bitrateKbps))) * 1000u;
     const uint32_t kbps = bitrate / 1000u;
 
@@ -37,18 +38,18 @@ void buildAvcapVideoRequest(uint32_t req[66], int height, int bitrateKbps) {
     req[0x10 / 4] = static_cast<uint32_t>(static_cast<float>(bitrate) / 1.1f);
     req[0x14 / 4] = bitrate;
     req[0x18 / 4] = 0x44u;
-    req[0x1c / 4] = 60u;
+    req[0x1c / 4] = f;
     req[0x24 / 4] = 1u;
     req[0x30 / 4] = 9u;
-    req[0x34 / 4] = bitrate / 8u / 60u;
+    req[0x34 / 4] = bitrate / 8u / f;
     req[0x38 / 4] = 35u;
     req[0x3c / 4] = 51u;
     req[0x40 / 4] = static_cast<uint32_t>(static_cast<double>(kbps) * 0.262 + 1129.9);
     req[0x44 / 4] = static_cast<uint32_t>(static_cast<double>(kbps) * 0.2103 + 554.98);
-    req[0x48 / 4] = bitrate / 8u / 60u;
+    req[0x48 / 4] = bitrate / 8u / f;
     req[0x4c / 4] = (h == 720u) ? 25u : 20u;
-    req[0x50 / 4] = bitrate / 60u;
-    req[0x54 / 4] = 60u;
+    req[0x50 / 4] = bitrate / f;
+    req[0x54 / 4] = f;
 }
 
 bool hasAnnexBStartCode(const uint8_t* p, size_t len) {
@@ -72,32 +73,32 @@ void appendAnnexBUnit(std::vector<uint8_t>& out, const uint8_t* data, size_t len
     out.insert(out.end(), data, data + len);
 }
 
-uint8_t extractNalType(const uint8_t* data, size_t len) {
-    if (!data || len == 0) {
-        return 0;
+void scanH264Nals(const uint8_t* buf, size_t len, bool& hasIdr, bool& hasSps) {
+    hasIdr = false;
+    hasSps = false;
+    if (!buf || len == 0) {
+        return;
     }
-    if (len >= 4 && data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1) {
-        return len >= 5 ? (data[4] & 0x1Fu) : 0;
-    }
-    if (len >= 3 && data[0] == 0 && data[1] == 0 && data[2] == 1) {
-        return len >= 4 ? (data[3] & 0x1Fu) : 0;
-    }
-    return data[0] & 0x1Fu;
-}
-
-bool containsKeyframeNalu(const uint8_t* buf, size_t len) {
-    if (!buf || len < 4) {
-        return false;
+    if (!hasAnnexBStartCode(buf, len)) {
+        const uint8_t t = buf[0] & 0x1Fu;
+        hasIdr = (t == 5);
+        hasSps = (t == 7);
+        return;
     }
     for (size_t i = 0; i + 3 < len; ++i) {
         if (buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 1) {
             const uint8_t t = buf[i + 3] & 0x1Fu;
-            if (t == 5 || t == 7) {
-                return true;
-            }
+            if (t == 5) hasIdr = true;
+            if (t == 7) hasSps = true;
         }
     }
-    return false;
+}
+
+bool containsKeyframeNalu(const uint8_t* buf, size_t len) {
+    bool hasIdr = false;
+    bool hasSps = false;
+    scanH264Nals(buf, len, hasIdr, hasSps);
+    return hasIdr || hasSps;
 }
 
 }  // namespace
@@ -155,7 +156,9 @@ void Ps4VideoCapture::captureLoop() {
         return;
     }
     if (running_.load(std::memory_order_relaxed)) {
-        const std::string msg = "Go Live requiere el payload ps4-stream-720p.elf en GoldHEN (puerto 5900)";
+        const std::string detail = lastAvcapError_.empty() ? "" : (" (" + lastAvcapError_ + ")");
+        const std::string msg = "Go Live no pudo abrir Avcap" + detail +
+            " — instala Daemon PSCD00002 en [L3] o usa ps4-stream en :5900";
         PSC_LOG_ERROR("VCAP", msg);
         if (errorCb_) {
             errorCb_(msg);
@@ -178,19 +181,24 @@ bool Ps4VideoCapture::runAvcapBackend() {
     using ReadVideoFn = int (*)(void*, void*, size_t, void*, int);
     using SetInfoFn = int (*)(void*, unsigned, const void*, size_t);
 
-    int32_t mod = static_cast<int32_t>(sceKernelLoadStartModule("/system/common/lib/libSceAvcap.sprx", 0, nullptr, 0, nullptr, nullptr));
+    const char* loadedPath = "/system/common/lib/libSceAvcap.sprx";
+    int32_t mod = static_cast<int32_t>(sceKernelLoadStartModule(loadedPath, 0, nullptr, 0, nullptr, nullptr));
     if (mod < 0) {
-        mod = static_cast<int32_t>(sceKernelLoadStartModule("/system/priv/lib/libSceAvcap.sprx", 0, nullptr, 0, nullptr, nullptr));
+        loadedPath = "/system/priv/lib/libSceAvcap.sprx";
+        mod = static_cast<int32_t>(sceKernelLoadStartModule(loadedPath, 0, nullptr, 0, nullptr, nullptr));
     }
     if (mod < 0) {
-        mod = static_cast<int32_t>(sceKernelLoadStartModule("libSceAvcap.sprx", 0, nullptr, 0, nullptr, nullptr));
+        loadedPath = "libSceAvcap.sprx";
+        mod = static_cast<int32_t>(sceKernelLoadStartModule(loadedPath, 0, nullptr, 0, nullptr, nullptr));
     }
     if (mod < 0) {
         char buf[96];
         std::snprintf(buf, sizeof(buf), "libSceAvcap.sprx load failed rc=0x%08X", static_cast<unsigned>(mod));
+        lastAvcapError_ = buf;
         PSC_LOG_WARN("VCAP", buf);
         return false;
     }
+    PSC_LOG_INFO("VCAP", std::string("Loaded ") + loadedPath + " mod=" + std::to_string(mod));
 
     auto resolveSym = [&](const char* name) -> void* {
         void* addr = nullptr;
@@ -209,6 +217,7 @@ bool Ps4VideoCapture::runAvcapBackend() {
     auto fnSetInfo = reinterpret_cast<SetInfoFn>(resolveSym("sceVshAvcapSetInfo"));
 
     if (!fnInit || !fnTerm || !fnOpen || !fnStart || !fnStop || !fnClose || !fnGetInfo || !fnRead || !fnSetInfo) {
+        lastAvcapError_ = "Missing sceVshAvcap exports";
         PSC_LOG_WARN("VCAP", "Missing required sceVshAvcap exports in libSceAvcap.sprx");
         return false;
     }
@@ -217,30 +226,46 @@ bool Ps4VideoCapture::runAvcapBackend() {
     if (initRc < 0) {
         char buf[96];
         std::snprintf(buf, sizeof(buf), "sceVshAvcapInit failed rc=0x%08X", static_cast<unsigned>(initRc));
+        lastAvcapError_ = buf;
         PSC_LOG_WARN("VCAP", buf);
         return false;
     }
 
     uint32_t req[66] {};
-    buildAvcapVideoRequest(req, height_, bitrateKbps_);
+    int activeFps = fps_;
+    buildAvcapVideoRequest(req, height_, activeFps, bitrateKbps_);
 
     void* avHandle = nullptr;
     int openRc = -1;
-    const int64_t openDeadline = nowCaptureMs() + 1500;
-    while (running_.load(std::memory_order_relaxed)) {
-        openRc = fnOpen(&avHandle, req);
-        if (openRc >= 0 && avHandle) {
-            break;
+    auto tryOpen = [&]() {
+        const int64_t openDeadline = nowCaptureMs() + 1500;
+        while (running_.load(std::memory_order_relaxed)) {
+            openRc = fnOpen(&avHandle, req);
+            if (openRc >= 0 && avHandle) {
+                break;
+            }
+            if (static_cast<uint32_t>(openRc) != 0x80a70008u || nowCaptureMs() >= openDeadline) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
         }
-        if (static_cast<uint32_t>(openRc) != 0x80a70008u || nowCaptureMs() >= openDeadline) {
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    };
+
+    tryOpen();
+    if ((openRc < 0 || !avHandle) && activeFps < 60 && running_.load(std::memory_order_relaxed)) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "OpenVideoEx(%dfps) rc=0x%08X, retrying 60fps",
+                      activeFps, static_cast<unsigned>(openRc));
+        PSC_LOG_WARN("VCAP", buf);
+        activeFps = 60;
+        buildAvcapVideoRequest(req, height_, activeFps, bitrateKbps_);
+        tryOpen();
     }
 
     if (openRc < 0 || !avHandle) {
         char buf[96];
         std::snprintf(buf, sizeof(buf), "sceVshAvcapOpenVideoEx failed rc=0x%08X", static_cast<unsigned>(openRc));
+        lastAvcapError_ = buf;
         PSC_LOG_WARN("VCAP", buf);
         fnTerm();
         return false;
@@ -268,6 +293,7 @@ bool Ps4VideoCapture::runAvcapBackend() {
     if (startRc < 0) {
         char buf[96];
         std::snprintf(buf, sizeof(buf), "sceVshAvcapStart failed rc=0x%08X", static_cast<unsigned>(startRc));
+        lastAvcapError_ = buf;
         PSC_LOG_WARN("VCAP", buf);
         fnClose(avHandle);
         fnTerm();
@@ -275,15 +301,16 @@ bool Ps4VideoCapture::runAvcapBackend() {
     }
 
     backendName_ = "libSceAvcap";
-    PSC_LOG_INFO("VCAP", "libSceAvcap started (" + std::to_string(height_) + "p @ target " +
-                 std::to_string(fps_) + "fps, sps=" + std::to_string(spsLen) +
+    PSC_LOG_INFO("VCAP", "libSceAvcap started (" + std::to_string(height_) + "p @ " +
+                 std::to_string(activeFps) + "fps, sps=" + std::to_string(spsLen) +
                  ", pps=" + std::to_string(ppsLen) + ")");
 
-    std::vector<uint8_t> pktBuf(0x200000);
+    std::vector<uint8_t> pktBuf(0x80000);  // 512 KB (daemon FMEM friendly)
     std::vector<uint8_t> annexB;
-    annexB.reserve(0x100000);
+    annexB.reserve(0x40000);
     uint8_t info[0x40] {};
     uint64_t frameCounter = 0;
+    uint32_t readErrLogs = 0;
     const int64_t startMs = nowCaptureMs();
 
     while (running_.load(std::memory_order_relaxed)) {
@@ -293,30 +320,47 @@ bool Ps4VideoCapture::runAvcapBackend() {
 
         const int rc = fnRead(avHandle, pktBuf.data(), pktBuf.size(), info, 1);
         if (rc > 0 && static_cast<size_t>(rc) <= pktBuf.size()) {
-            const uint8_t ntype = extractNalType(pktBuf.data(), static_cast<size_t>(rc));
-            const bool isIdr = (ntype == 5);
+            bool hasIdr = false;
+            bool hasSps = false;
+            scanH264Nals(pktBuf.data(), static_cast<size_t>(rc), hasIdr, hasSps);
             ++frameCounter;
 
-            // Avcap entrega a 60fps; si objetivo <=30fps saltamos P-frames pares salvo keyframes
-            if (fps_ <= 30 && !isIdr && (frameCounter & 1u) != 0) {
-                continue;
-            }
-
+            // Never drop P-frames: every P-frame is a reference for the next frame in H.264.
             annexB.clear();
-            if (isIdr && spsLen > 0 && ppsLen > 0) {
+            if (hasIdr && !hasSps && spsLen > 0 && ppsLen > 0) {
                 appendAnnexBUnit(annexB, sps, static_cast<size_t>(spsLen));
                 appendAnnexBUnit(annexB, pps, static_cast<size_t>(ppsLen));
             }
             appendAnnexBUnit(annexB, pktBuf.data(), static_cast<size_t>(rc));
 
+            if (frameCounter <= 5) {
+                char hexBuf[32] {};
+                const size_t nHex = std::min<size_t>(8, annexB.size());
+                for (size_t hi = 0; hi < nHex; ++hi) {
+                    std::snprintf(hexBuf + hi * 3, sizeof(hexBuf) - hi * 3, "%02X ", annexB[hi]);
+                }
+                PSC_LOG_INFO("VCAP", "Frame #" + std::to_string(frameCounter) +
+                             " raw=" + std::to_string(rc) +
+                             " out=" + std::to_string(annexB.size()) +
+                             " idr=" + (hasIdr ? "1" : "0") +
+                             " sps=" + (hasSps ? "1" : "0") +
+                             " head=[" + std::string(hexBuf) + "]");
+            }
+
             const uint64_t pts90k = static_cast<uint64_t>(std::max<int64_t>(0, nowCaptureMs() - startMs)) * 90ULL;
             if (callback_ && !annexB.empty()) {
-                callback_(annexB.data(), annexB.size(), isIdr, pts90k);
+                callback_(annexB.data(), annexB.size(), hasIdr, pts90k);
             }
         } else if (static_cast<uint32_t>(rc) == 0x80a70004u) {
             fnSetInfo(avHandle, 3, nullptr, 0);
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         } else {
+            if (rc < 0 && readErrLogs < 5) {
+                ++readErrLogs;
+                char buf[80];
+                std::snprintf(buf, sizeof(buf), "sceVshAvcapReadVideo rc=0x%08X", static_cast<unsigned>(rc));
+                PSC_LOG_WARN("VCAP", buf);
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     }

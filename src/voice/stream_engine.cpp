@@ -259,6 +259,8 @@ void StreamEngine::stopThreads() {
     rxVideoDiagCount_ = 0;
     rxVideoDropCount_ = 0;
     pliSentCount_ = 0;
+    txVideoDaveFailCount_ = 0;
+    pendingDaveTransitionVer_ = -1;
     dave_.shutdown();
 }
 
@@ -310,6 +312,8 @@ void StreamEngine::gatewayLoop() {
     hasForwardedKeyframe_ = false;
     pendingFrames_.clear();
     sentVideoFrames_ = 0;
+    txVideoDaveFailCount_ = 0;
+    pendingDaveTransitionVer_ = -1;
     lastDecodedFrameMs_ = 0;
     lastPliSentMs_ = 0;
 
@@ -496,7 +500,9 @@ void StreamEngine::handleStreamText(const std::string& rawJson) {
         if (!mediaThread_.joinable()) {
             mediaThread_.start([this]() { mediaLoop(); }, 1024u * 1024u);
         }
-        PSC_LOG_INFO("STREAM", "Stream session ready (daveVer=" + std::to_string(daveVer) + ")");
+        PSC_LOG_INFO("STREAM", "Stream session ready (daveVer=" + std::to_string(daveVer) +
+                     " video_codec=" + d.value("video_codec", "unknown") +
+                     " mode=" + d.value("mode", "unknown") + ")");
     } else if (op == 11) {
         if (d.contains("user_ids") && d["user_ids"].is_array()) {
             for (const auto& u : d["user_ids"]) {
@@ -505,10 +511,16 @@ void StreamEngine::handleStreamText(const std::string& rawJson) {
                 }
             }
         }
+        if (mode_ == Mode::Broadcasting) {
+            capture_.requestKeyframe();
+        }
     } else if (op == 12) {  // Client Connect / Remote Video SSRC
         const std::string uid = d.value("user_id", "");
         if (!uid.empty()) {
             dave_.addRecognizedUser(uid);
+        }
+        if (mode_ == Mode::Broadcasting) {
+            capture_.requestKeyframe();
         }
         const uint32_t vssrc = d.value("video_ssrc", static_cast<uint32_t>(0));
         if (vssrc != 0) {
@@ -524,13 +536,56 @@ void StreamEngine::handleStreamText(const std::string& rawJson) {
         if (!uid.empty()) {
             dave_.removeRecognizedUser(uid);
         }
-    } else if (op == 21) {
+    } else if (op == 21) {  // DAVE Prepare Transition
         const uint16_t tid = static_cast<uint16_t>(d.value("transition_id", 0));
+        const int protoVer = d.value("protocol_version", -1);
+        pendingDaveTransitionVer_ = protoVer;
+        PSC_LOG_INFO("STREAM", "Stream DAVE OP 21 PrepareTransition tid=" + std::to_string(tid) +
+                     " protoVer=" + std::to_string(protoVer));
         sendReadyForTransition(tid);
-    } else if (op == 24) {
-        if (d.value("epoch", static_cast<uint64_t>(0)) == 1) {
-            dave_.reset();
-            sendDaveKeyPackage();
+    } else if (op == 22) {  // DAVE Execute Transition
+        const uint16_t tid = static_cast<uint16_t>(d.value("transition_id", 0));
+        PSC_LOG_INFO("STREAM", "Stream DAVE OP 22 ExecuteTransition tid=" + std::to_string(tid) +
+                     " pendingVer=" + std::to_string(pendingDaveTransitionVer_));
+        if (pendingDaveTransitionVer_ == 0) {
+            dave_.setPassthrough(true);
+        } else if (pendingDaveTransitionVer_ > 0) {
+            dave_.setPassthrough(false);
+        }
+        pendingDaveTransitionVer_ = -1;
+        if (mode_ == Mode::Broadcasting) {
+            capture_.requestKeyframe();
+        }
+    } else if (op == 24) {  // DAVE Prepare Epoch
+        const uint64_t epoch = d.value("epoch", static_cast<uint64_t>(0));
+        const uint16_t protoVer = static_cast<uint16_t>(d.value("protocol_version", 1));
+        PSC_LOG_INFO("STREAM", "Stream DAVE OP 24 PrepareEpoch epoch=" + std::to_string(epoch) +
+                     " protoVer=" + std::to_string(protoVer));
+        if (epoch == 1 && protoVer > 0) {
+            if (!dave_.isActive() && dave_.protocolVersion() == 0) {
+                Mode modeCopy = Mode::None;
+                std::string uid, rtcId, rtcChanId, skeyCopy;
+                {
+                    std::lock_guard<std::mutex> lock(stateMutex_);
+                    modeCopy = mode_;
+                    uid = selfUserId_;
+                    rtcId = rtcServerId_;
+                    rtcChanId = rtcChannelId_;
+                    skeyCopy = streamKey_;
+                }
+                std::string groupIdStr = rtcChanId;
+                if (groupIdStr.empty()) groupIdStr = extractChannelIdFromStreamKey(skeyCopy);
+                if (groupIdStr.empty()) groupIdStr = rtcId;
+                if (dave_.init(protoVer, parseStreamSnowflake(groupIdStr), uid, selfSsrc_)) {
+                    if (modeCopy == Mode::Broadcasting) {
+                        dave_.assignVideoSsrc(videoSsrc_, 4 /* DAVE_CODEC_H264 */);
+                    }
+                    sendDaveKeyPackage();
+                }
+            } else {
+                dave_.reset();
+                sendDaveKeyPackage();
+            }
         }
     }
 }
@@ -563,6 +618,9 @@ void StreamEngine::handleStreamBinary(const std::vector<uint8_t>& bin) {
         PSC_LOG_INFO("STREAM", "Stream DAVE RX OP 29 Commit transition=" + std::to_string(tid) + " ok=" + (ok ? "1" : "0"));
         if (ok) {
             sendReadyForTransition(tid);
+            if (mode_ == Mode::Broadcasting) {
+                capture_.requestKeyframe();
+            }
             if (remoteVideoSsrc_ != 0 && udpReady_.load(std::memory_order_relaxed)) {
                 sendRtcpPli(remoteVideoSsrc_);
             }
@@ -573,6 +631,9 @@ void StreamEngine::handleStreamBinary(const std::vector<uint8_t>& bin) {
         PSC_LOG_INFO("STREAM", "Stream DAVE RX OP 30 Welcome transition=" + std::to_string(tid) + " ok=" + (ok ? "1" : "0"));
         if (ok) {
             sendReadyForTransition(tid);
+            if (mode_ == Mode::Broadcasting) {
+                capture_.requestKeyframe();
+            }
             if (remoteVideoSsrc_ != 0 && udpReady_.load(std::memory_order_relaxed)) {
                 sendRtcpPli(remoteVideoSsrc_);
             }
@@ -1096,6 +1157,11 @@ void StreamEngine::publishEncodedH264(const uint8_t* annexBData, size_t len, uin
 
     std::vector<uint8_t> daveOut;
     if (!dave_.encryptVideoFrame(videoSsrc_, annexBData, len, daveOut) || daveOut.empty()) {
+        if (txVideoDaveFailCount_ < 5) {
+            ++txVideoDaveFailCount_;
+            PSC_LOG_WARN("STREAM", "TX Go Live DAVE encrypt skipped/failed (active=" +
+                         std::string(dave_.isActive() ? "1" : "0") + " len=" + std::to_string(len) + ")");
+        }
         return;
     }
 

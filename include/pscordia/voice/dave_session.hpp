@@ -27,6 +27,7 @@ public:
 
     bool init(uint16_t protocolVersion, uint64_t channelId, const std::string& selfUserId, uint32_t selfSsrc);
     void reset();
+    void setPassthrough(bool enabled);
     void shutdown();
 
     bool isActive() const { return active_.load(std::memory_order_relaxed); }
@@ -82,6 +83,7 @@ private:
     uint32_t selfSsrc_ = 0;
     uint32_t selfVideoSsrc_ = 0;
     int selfVideoCodec_ = 4;
+    uint32_t encryptFailLogCount_ = 0;
     std::string selfUserId_;
     std::vector<std::string> recognizedUsers_;
 

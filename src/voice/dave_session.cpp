@@ -145,6 +145,24 @@ void DaveSession::reset() {
 #endif
 }
 
+void DaveSession::setPassthrough(bool enabled) {
+    std::lock_guard<std::mutex> lock(mutex_);
+#if PSCORDIA_ENABLE_DAVE
+    if (encryptor_) {
+        daveEncryptorSetPassthroughMode(static_cast<DAVEEncryptorHandle>(encryptor_), enabled);
+    }
+    for (auto& kv : decryptors_) {
+        if (kv.second) {
+            daveDecryptorTransitionToPassthroughMode(static_cast<DAVEDecryptorHandle>(kv.second), enabled);
+        }
+    }
+#else
+    (void)enabled;
+#endif
+    active_.store(!enabled, std::memory_order_relaxed);
+    PSC_LOG_INFO("DAVE", std::string("DAVE passthrough=") + (enabled ? "1" : "0"));
+}
+
 void DaveSession::shutdown() {
     std::lock_guard<std::mutex> lock(mutex_);
     shutdownLocked();
@@ -169,6 +187,7 @@ void DaveSession::shutdownLocked() {
     }
 #endif
     recognizedUsers_.clear();
+    encryptFailLogCount_ = 0;
     active_.store(false, std::memory_order_relaxed);
     protocolVersion_.store(0, std::memory_order_relaxed);
 }
@@ -422,6 +441,13 @@ bool DaveSession::encryptMediaFrame(int mediaType,
     if (rc == DAVE_ENCRYPTOR_RESULT_CODE_SUCCESS) {
         outFrame.resize(written);
         return true;
+    }
+    if (encryptFailLogCount_ < 5) {
+        ++encryptFailLogCount_;
+        PSC_LOG_WARN("DAVE", "daveEncryptorEncrypt failed mt=" + std::to_string(mediaType) +
+                     " ssrc=" + std::to_string(ssrc) +
+                     " rc=" + std::to_string(static_cast<int>(rc)) +
+                     " inLen=" + std::to_string(inLen));
     }
     return false;
 #else

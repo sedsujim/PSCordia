@@ -174,6 +174,8 @@ private:
     uint32_t rxVideoDropCount_ = 0;
     uint32_t pliSentCount_ = 0;
     uint64_t sentVideoFrames_ = 0;
+    uint32_t txVideoDaveFailCount_ = 0;
+    int pendingDaveTransitionVer_ = -1;
 };
 
 }  // namespace pscordia
