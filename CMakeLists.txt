@@ -40,6 +40,7 @@ set(PSCORDIA_DAEMON_SOURCES
 
 set(PSCORDIA_UI_SOURCES
     src/platform/ps4_system.cpp
+    src/platform/ps4_daemon_installer.cpp
     src/platform/ps4_pad.cpp
     src/platform/ps4_ime.cpp
     src/ipc/ipc_client.cpp
@@ -140,6 +141,16 @@ if(PS4)
     )
 
     set(DAEMON_AUTH_INFO "000000000000000000000000001C004000FF000000000080000000000000000000000000000000000000008000400040000000000000008000000000000000080040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
+    # Preparar staging limpio para add_pkg (también usado para empaquetar PSCD00002 dentro del PKG)
+    set(PKG_STAGING_DIR "${CMAKE_BINARY_DIR}/pkg_staging")
+    file(MAKE_DIRECTORY "${PKG_STAGING_DIR}/sce_sys/about")
+    file(MAKE_DIRECTORY "${PKG_STAGING_DIR}/sce_module")
+    file(MAKE_DIRECTORY "${PKG_STAGING_DIR}/assets/fonts")
+    file(MAKE_DIRECTORY "${PKG_STAGING_DIR}/assets/daemon")
+    if(NOT EXISTS "${PKG_STAGING_DIR}/assets/daemon/eboot.bin")
+        file(WRITE "${PKG_STAGING_DIR}/assets/daemon/eboot.bin" "")
+    endif()
+
     add_custom_command(
         OUTPUT "${CMAKE_BINARY_DIR}/pscordiad.self"
         COMMAND ${CMAKE_COMMAND} -E env "OO_PS4_TOOLCHAIN=${OPENORBIS_DIR}"
@@ -150,6 +161,8 @@ if(PS4)
             "--ptype" "fake"
             "--paid" "0x3800000000000011"
             "--authinfo" "${DAEMON_AUTH_INFO}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${PKG_STAGING_DIR}/assets/daemon"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_BINARY_DIR}/pscordiad.self" "${PKG_STAGING_DIR}/assets/daemon/eboot.bin"
         DEPENDS pscordiad
         VERBATIM
     )
@@ -199,12 +212,6 @@ if(PS4)
     )
     target_compile_definitions(pscordia_ui PRIVATE PSCORDIA_ENABLE_VIDEO=1)
 
-    # Preparar staging limpio para add_pkg (que escribe/borra eboot.bin, param.sfo y .gp4)
-    set(PKG_STAGING_DIR "${CMAKE_BINARY_DIR}/pkg_staging")
-    file(MAKE_DIRECTORY "${PKG_STAGING_DIR}/sce_sys/about")
-    file(MAKE_DIRECTORY "${PKG_STAGING_DIR}/sce_module")
-    file(MAKE_DIRECTORY "${PKG_STAGING_DIR}/assets/fonts")
-
     if(EXISTS "/opt/pscordia-assets")
         file(COPY "/opt/pscordia-assets/" DESTINATION "${PKG_STAGING_DIR}")
     endif()
@@ -217,6 +224,7 @@ if(PS4)
         message(FATAL_ERROR "Missing ${PKG_STAGING_DIR}/sce_sys/icon0.png")
     endif()
 
+    add_dependencies(pscordia_ui pscordiad_self)
     add_self(pscordia_ui)
     add_pkg(pscordia_ui "${PKG_STAGING_DIR}" "PSCD00001" "PSCordia" "01.00")
 else()

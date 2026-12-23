@@ -72,6 +72,12 @@ jobs:
             echo "Error: no se genero build-ps4/pscordiad.elf" >&2
             exit 1
           fi
+          echo "Bundled daemon assets inside PKG staging:"
+          ls -lh build-ps4/pkg_staging/assets/daemon/
+          if [[ ! -s build-ps4/pkg_staging/assets/daemon/eboot.bin ]]; then
+            echo "Error: bundled daemon eboot.bin missing or empty in pkg_staging" >&2
+            exit 1
+          fi
 
           SUFFIX="${{ steps.vars.outputs.suffix }}"
           cp -f "${PKG_FOUND}" "dist/PSCordia${SUFFIX}.pkg"

@@ -573,28 +573,28 @@ void AppUi::renderSettingsOverlay(const UiViewState& state) {
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
     drawRect(0, 0, kWidth, kHeight, SDL_Color{6, 8, 12, 185});
 
-    constexpr int kBoxX = 430;
-    constexpr int kBoxY = 140;
-    constexpr int kBoxW = 1060;
-    constexpr int kBoxH = 796;
+    constexpr int kBoxX = 420;
+    constexpr int kBoxY = 108;
+    constexpr int kBoxW = 1080;
+    constexpr int kBoxH = 864;
 
     drawRect(kBoxX, kBoxY, kBoxW, kBoxH, kColHeader);
     drawThickOutline(kBoxX, kBoxY, kBoxW, kBoxH, 2, kColBlurple);
 
-    drawText(tr(es, "SETTINGS", "AJUSTES"), kBoxX + 42, kBoxY + 30, kColText, fontTitle_);
+    drawText(tr(es, "SETTINGS", "AJUSTES"), kBoxX + 42, kBoxY + 26, kColText, fontTitle_);
     drawText(tr(es, "Changes are saved to /data/pscordia/config.json and applied live",
                 "Los cambios se guardan en /data/pscordia/config.json y se aplican al instante"),
-             kBoxX + 42, kBoxY + 66, kColMuted, fontSmall_, kBoxW - 84);
-    drawRect(kBoxX + 42, kBoxY + 98, kBoxW - 84, 1, kColBorder);
+             kBoxX + 42, kBoxY + 62, kColMuted, fontSmall_, kBoxW - 84);
+    drawRect(kBoxX + 42, kBoxY + 92, kBoxW - 84, 1, kColBorder);
 
     struct SettingRow {
         const char* labelEn;
         const char* labelEs;
         std::string value;
-        int style;  // 0=normal, 1=qr, 2=save
+        int style;  // 0=normal, 1=qr/green, 2=save/blurple, 3=daemon/amber
     };
 
-    const SettingRow rows[6] = {
+    const SettingRow rows[7] = {
         { "Interface Language", "Idioma de la Interfaz",
           es ? "Espanol (ES)" : "English (EN)", 0 },
         { "Voice Stage Grid (Auto-Open)", "Voice Stage Grid (Abrir automatico)",
@@ -605,16 +605,21 @@ void AppUi::renderSettingsOverlay(const UiViewState& state) {
           portDisplayLabel(state.audioOutputPort), 0 },
         { "Start Microphone Muted", "Iniciar Microfono Silenciado",
           state.startMuted ? tr(es, "ON", "SI") : tr(es, "OFF", "NO"), 0 },
-        { "Sign in with Discord (QR Code)", "Iniciar sesion con Discord (QR)",
+        { "Sign in via Phone / PC (Wi-Fi QR)", "Iniciar sesion por Wi-Fi (QR)",
           tr(es, "Press [X]", "Pulsa [X]"), 1 },
+        { "Background Daemon (PSCD00002)", "Daemon 2do Plano (PSCD00002)",
+          state.daemonIsExternal
+              ? tr(es, "Active — [X] Update", "Activo — [X] Actualizar")
+              : tr(es, "[X] Install (GoldHEN FTP)", "[X] Instalar (FTP GoldHEN)"),
+          3 },
         { "Save & Apply Settings", "Guardar y Aplicar Ajustes",
           tr(es, "Press [X]", "Pulsa [X]"), 2 }
     };
 
-    int ry = kBoxY + 120;
-    for (int i = 0; i < 6; ++i) {
+    int ry = kBoxY + 110;
+    for (int i = 0; i < 7; ++i) {
         const bool isSel = (state.selectedSettingIdx == i);
-        const int rowH = (rows[i].style != 0) ? 66 : 74;
+        const int rowH = (rows[i].style != 0) ? 60 : 66;
         SDL_Color bg = isSel ? kColCardHover : kColCard;
         SDL_Color borderCol = isSel ? kColBlurple : kColBorder;
         if (rows[i].style == 1) {
@@ -623,6 +628,9 @@ void AppUi::renderSettingsOverlay(const UiViewState& state) {
         } else if (rows[i].style == 2) {
             bg = isSel ? kColBlurple : kColBlurpleSoft;
             borderCol = isSel ? kColText : kColBlurple;
+        } else if (rows[i].style == 3) {
+            bg = isSel ? kColYellow : kColYellowSoft;
+            borderCol = isSel ? kColText : kColYellow;
         }
 
         drawRect(kBoxX + 42, ry, kBoxW - 84, rowH, bg);
@@ -631,21 +639,25 @@ void AppUi::renderSettingsOverlay(const UiViewState& state) {
         }
         drawOutline(kBoxX + 42, ry, kBoxW - 84, rowH, borderCol);
 
+        const SDL_Color fg = (rows[i].style == 3 && isSel) ? SDL_Color{12, 14, 20, 255} : kColText;
+        const SDL_Color valFg = (rows[i].style == 3 && isSel)
+            ? SDL_Color{12, 14, 20, 255}
+            : ((rows[i].style != 0) ? kColText : kColAccentText);
+
         drawText(tr(es, rows[i].labelEn, rows[i].labelEs),
-                 kBoxX + 68, ry + (rowH - 24) / 2, kColText, fontRegular_, 540);
+                 kBoxX + 68, ry + (rowH - 22) / 2, fg, fontRegular_, 540);
         drawText(rows[i].value,
-                 kBoxX + 620, ry + (rowH - 22) / 2,
-                 (rows[i].style != 0) ? kColText : kColAccentText, fontRegular_, 360);
-        ry += rowH + 14;
+                 kBoxX + 615, ry + (rowH - 22) / 2, valFg, fontRegular_, 390);
+        ry += rowH + 12;
     }
 
     if (!state.settingsNotice.empty()) {
-        drawText(state.settingsNotice, kBoxX + 42, kBoxY + kBoxH - 82, kColGreen, fontSmall_, kBoxW - 84);
+        drawText(state.settingsNotice, kBoxX + 42, kBoxY + kBoxH - 92, kColGreen, fontSmall_, kBoxW - 84);
     }
 
     drawText(tr(es, "[Up/Down] Select   [Left/Right or X] Change / Action   [Circle / L3] Close",
                 "[Arriba/Abajo] Elegir   [Izq/Der o X] Cambiar / Accion   [Circulo / L3] Cerrar"),
-             kBoxX + 42, kBoxY + kBoxH - 44, kColSubtle, fontSmall_, kBoxW - 84);
+             kBoxX + 42, kBoxY + kBoxH - 42, kColSubtle, fontSmall_, kBoxW - 84);
 }
 
 void AppUi::renderQrLoginOverlay(const UiViewState& state) {

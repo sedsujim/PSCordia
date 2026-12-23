@@ -5,6 +5,7 @@
 #include "pscordia/ipc/ipc_client.hpp"
 #include "pscordia/ipc/ipc_protocol.hpp"
 #include "pscordia/ui/video_decoder_client.hpp"
+#include "pscordia/platform/ps4_daemon_installer.hpp"
 #include "pscordia/platform/ps4_ime.hpp"
 #include "pscordia/platform/ps4_pad.hpp"
 #include "pscordia/platform/ps4_system.hpp"
@@ -382,9 +383,9 @@ int main(int /*argc*/, char* /*argv*/[]) {
                 if (pad.justPressed(PadButton::Circle)) {
                     view.showSettingsOverlay = false;
                 } else if (pad.justPressed(PadButton::Up)) {
-                    view.selectedSettingIdx = (view.selectedSettingIdx + 5) % 6;
+                    view.selectedSettingIdx = (view.selectedSettingIdx + 6) % 7;
                 } else if (pad.justPressed(PadButton::Down)) {
-                    view.selectedSettingIdx = (view.selectedSettingIdx + 1) % 6;
+                    view.selectedSettingIdx = (view.selectedSettingIdx + 1) % 7;
                 } else if (pad.justPressed(PadButton::Left) || pad.justPressed(PadButton::Right) ||
                            pad.justPressed(PadButton::Cross)) {
                     const int dir = pad.justPressed(PadButton::Left) ? -1 : 1;
@@ -413,6 +414,10 @@ int main(int /*argc*/, char* /*argv*/[]) {
                     } else if (view.selectedSettingIdx == 4 && pad.justPressed(PadButton::Cross)) {
                         openQrLogin();
                     } else if (view.selectedSettingIdx == 5 && pad.justPressed(PadButton::Cross)) {
+                        std::string instMsg;
+                        installBundledDaemonViaGoldHenFtp(instMsg, view.uiSpanish);
+                        view.settingsNotice = instMsg;
+                    } else if (view.selectedSettingIdx == 6 && pad.justPressed(PadButton::Cross)) {
                         AppConfig diskCfg;
                         std::string diskPath, diskErr;
                         if (loadConfigWithFallback(diskCfg, diskPath, diskErr)) {
