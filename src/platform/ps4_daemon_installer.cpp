@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <netinet/in.h>
@@ -263,15 +264,69 @@ bool installBundledDaemonViaGoldHenFtp(std::string& outMessage, bool spanish) {
         return fail(upErr);
     }
 
+    sendFtpCmd(ctrlFd, "SITE CHMOD 755 /system/vsh/app/PSCD00002/eboot.bin", code, reply);
     sendFtpCmd(ctrlFd, "DELE /system/vsh/app/PSCD00002/eboot.old", code, reply);
     sendFtpCmd(ctrlFd, "QUIT", code, reply);
     close(ctrlFd);
+
+    // Persist a sandbox-visible marker in /data/pscordia/ so sandboxed PSCD00001 knows
+    // PSCD00002 is installed on next boot even when /system/vsh/app is hidden by the sandbox.
+    mkdir("/data/pscordia", 0777);
+    {
+        std::ofstream marker(kDaemonInstalledMarkerPath, std::ios::trunc);
+        if (marker.is_open()) {
+            marker << "PSCD00002=" << binSize << "\n";
+        }
+    }
 
     PSC_LOG_INFO("DMN-INST", "PSCD00002 installed successfully to /system/vsh/app/PSCD00002/");
     outMessage = spanish
         ? "Daemon PSCD00002 instalado! Reinicia la PS4 una vez para activar voz en segundo plano."
         : "Daemon PSCD00002 installed! Reboot your PS4 once to enable background voice while gaming.";
     return true;
+}
+
+bool probeDaemonInstalledViaGoldHenFtp(const char* titleId) {
+    if (!titleId || !*titleId) {
+        return false;
+    }
+    const int ctrlFd = connectLoopback(2121, 1);
+    if (ctrlFd < 0) {
+        return false;
+    }
+
+    int code = 0;
+    std::string reply;
+    bool found = false;
+    if (readFtpReply(ctrlFd, code, reply) && code == 220) {
+        if (sendFtpCmd(ctrlFd, "USER anonymous", code, reply)) {
+            if (code == 331) {
+                sendFtpCmd(ctrlFd, "PASS anonymous", code, reply);
+            }
+            const std::string remoteBin = std::string("/system/vsh/app/") + titleId + "/eboot.bin";
+            if (sendFtpCmd(ctrlFd, "SIZE " + remoteBin, code, reply) && code == 213) {
+                const size_t sp = reply.find(' ');
+                if (sp != std::string::npos) {
+                    const long long sz = std::strtoll(reply.c_str() + sp + 1, nullptr, 10);
+                    if (sz > 16384) {
+                        found = true;
+                    }
+                }
+            }
+        }
+        sendFtpCmd(ctrlFd, "QUIT", code, reply);
+    }
+    close(ctrlFd);
+
+    if (found) {
+        mkdir("/data/pscordia", 0777);
+        std::ofstream marker(kDaemonInstalledMarkerPath, std::ios::trunc);
+        if (marker.is_open()) {
+            marker << titleId << "=ftp_verified\n";
+        }
+        PSC_LOG_INFO("DMN-INST", std::string("Verified ") + titleId + " via local GoldHEN FTP; wrote marker");
+    }
+    return found;
 }
 
 }  // namespace pscordia

@@ -13,4 +13,12 @@ namespace pscordia {
  */
 bool installBundledDaemonViaGoldHenFtp(std::string& outMessage, bool spanish);
 
+/**
+ * Fast loopback probe against GoldHEN FTP (127.0.0.1:2121) to check whether
+ * /system/vsh/app/<titleId>/eboot.bin exists outside the PS4 app sandbox.
+ */
+bool probeDaemonInstalledViaGoldHenFtp(const char* titleId);
+
+constexpr const char* kDaemonInstalledMarkerPath = "/data/pscordia/daemon_installed.txt";
+
 }  // namespace pscordia
