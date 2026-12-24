@@ -1,4 +1,5 @@
 #include "pscordia/platform/ps4_system.hpp"
+#include "pscordia/platform/ps4_daemon_installer.hpp"
 #include "pscordia/core/config.hpp"
 #include "pscordia/core/logger.hpp"
 
@@ -7,6 +8,7 @@
 #include <curl/curl.h>
 #include <fstream>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #ifdef __PS4__
 #include <orbis/CommonDialog.h>
@@ -126,9 +128,26 @@ bool Ps4System::isDaemonInstalled(const char* titleId) const {
     if (!titleId || !*titleId) {
         return false;
     }
+    // 1) Direct stat (works if unsandboxed)
     const std::string path = std::string("/system/vsh/app/") + titleId + "/eboot.bin";
     struct stat st {};
-    return stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 16384;
+    if (stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 16384) {
+        return true;
+    }
+    // 2) Sandbox-visible marker written by 1-click installer or previous daemon boot
+    if (stat(kDaemonInstalledMarkerPath, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+        PSC_LOG_INFO("UI-SYS", "Found /data/pscordia/daemon_installed.txt marker");
+        return true;
+    }
+    if (stat("/data/pscordia/daemon_boot.txt", &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+        PSC_LOG_INFO("UI-SYS", "Found /data/pscordia/daemon_boot.txt (daemon previously booted)");
+        return true;
+    }
+    // 3) Fast loopback probe via GoldHEN FTP (detects existing/manual FTP installs from inside sandbox)
+    if (probeDaemonInstalledViaGoldHenFtp(titleId)) {
+        return true;
+    }
+    return false;
 }
 
 bool Ps4System::tryLaunchDaemon(const char* titleId) {
@@ -177,12 +196,19 @@ bool Ps4System::tryLaunchDaemon(const char* titleId) {
             char lbuf[128];
             std::snprintf(lbuf, sizeof(lbuf), "sceLncUtilLaunchApp(%s) rc=0x%08X", titleId, static_cast<unsigned>(lrc));
             PSC_LOG_INFO("UI-SYS", lbuf);
-            return ((lrc & 0x80000000u) == 0) || (lrc == 0x80940004u);
+            if (((lrc & 0x80000000u) == 0) || (lrc == 0x80940004u)) {
+                return true;
+            }
         }
     } else {
         char lbuf[96];
         std::snprintf(lbuf, sizeof(lbuf), "libSceLncUtil.sprx load failed: 0x%08X", static_cast<unsigned>(lncMod));
         PSC_LOG_WARN("UI-SYS", lbuf);
+    }
+    // If both launch paths failed with "not found" (e.g. user manually removed PSCD00002),
+    // clear stale marker so future boots don't repeatedly show CE-40841-7.
+    if (static_cast<uint32_t>(rc) == 0x80940002u || static_cast<uint32_t>(rc) == 0x80940009u) {
+        unlink(kDaemonInstalledMarkerPath);
     }
     return false;
 #else
