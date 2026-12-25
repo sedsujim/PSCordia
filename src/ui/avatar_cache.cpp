@@ -225,15 +225,23 @@ void AvatarCache::pumpUploads(SDL_Renderer* renderer) {
         if (item.width <= 0 || item.height <= 0 || item.rgba.empty()) {
             continue;
         }
-        SDL_Surface* surf = SDL_CreateRGBSurfaceWithFormatFrom(
-            const_cast<uint8_t*>(item.rgba.data()),
-            item.width,
-            item.height,
-            32,
-            item.width * 4,
-            SDL_PIXELFORMAT_RGBA32);
+        // Use ARGB8888 (exact same pixel format SDL_ttf produces on PS4 ScePigletv2VSH)
+        // to avoid white-square RGBA32 upload issues on OpenOrbis GLES2.
+        SDL_Surface* surf = SDL_CreateRGBSurface(
+            0, item.width, item.height, 32,
+            0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0xFF000000u);
         if (!surf) {
             continue;
+        }
+        const size_t pxCount = static_cast<size_t>(item.width) * static_cast<size_t>(item.height);
+        auto* dstPixels = static_cast<uint32_t*>(surf->pixels);
+        const uint8_t* src = item.rgba.data();
+        for (size_t i = 0; i < pxCount; ++i) {
+            const uint32_t r = src[i * 4 + 0];
+            const uint32_t g = src[i * 4 + 1];
+            const uint32_t b = src[i * 4 + 2];
+            const uint32_t a = src[i * 4 + 3];
+            dstPixels[i] = (a << 24) | (r << 16) | (g << 8) | b;
         }
         SDL_Texture* tex = SDL_CreateTextureFromSurface(renderer, surf);
         SDL_FreeSurface(surf);

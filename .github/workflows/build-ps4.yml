@@ -1,6 +1,10 @@
 name: Build PSCordia (PS4 PKG + Daemon)
 
 on:
+  pull_request:
+    branches:
+      - main
+      - master
   push:
     branches:
       - main
