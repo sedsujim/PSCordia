@@ -62,7 +62,7 @@ void GatewayClient::sendVoiceStateUpdate(const std::string& guildId,
                                          bool selfMute,
                                          bool selfDeaf) {
     nlohmann::json d = {
-        {"guild_id", guildId},
+        {"guild_id", (guildId.empty() || guildId == "@me") ? nlohmann::json(nullptr) : nlohmann::json(guildId)},
         {"channel_id", channelId.empty() ? nlohmann::json(nullptr) : nlohmann::json(channelId)},
         {"self_mute", selfMute},
         {"self_deaf", selfDeaf}
@@ -410,12 +410,13 @@ struct GatewaySaxExtractor {
         const Ctx done = stack.back();
         stack.pop_back();
         if (done == Ctx::DUsersItem) {
-            if (!curProfile.id.empty() && profiles.size() < 512) {
+            if (!curProfile.id.empty() && profiles.size() < 4096) {
                 profiles.push_back(std::move(curProfile));
             }
             curProfile = Profile{};
         } else if (done == Ctx::DGuildChannelItem) {
-            if (!curChan.id.empty() && (curChan.isTextLike() || curChan.isVoiceLike())) {
+            if (!curChan.id.empty() && (curChan.isTextLike() || curChan.isVoiceLike()) &&
+                curChan.name != "__hidden__") {
                 if (curChan.name.empty()) {
                     curChan.name = "canal";
                 }

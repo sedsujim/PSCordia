@@ -498,9 +498,28 @@ void DaemonRuntime::runLoop() {
                         ok = true;
                     }
                 }
-                if (!ok) {
+                auto hasNumericDmName = [](const std::vector<Channel>& list) -> bool {
+                    for (const auto& c : list) {
+                        if (c.name.size() >= 15) {
+                            bool allDigits = true;
+                            for (char ch : c.name) {
+                                if (ch != ',' && ch != ' ' && (ch < '0' || ch > '9')) {
+                                    allDigits = false;
+                                    break;
+                                }
+                            }
+                            if (allDigits) return true;
+                        }
+                    }
+                    return false;
+                };
+                if (!ok || (gid == "@me" && hasNumericDmName(chans))) {
+                    std::vector<Channel> fresh;
                     if (gid == "@me") {
-                        ok = rest->getDmChannels(chans, err);
+                        if (rest->getDmChannels(fresh, err) && !fresh.empty()) {
+                            chans = std::move(fresh);
+                            ok = true;
+                        }
                     } else {
                         ok = rest->getGuildChannels(gid, chans, err);
                     }

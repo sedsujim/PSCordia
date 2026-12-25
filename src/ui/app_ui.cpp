@@ -144,6 +144,78 @@ std::string guildInitials(const std::string& name) {
     return out.empty() ? std::string("S") : out;
 }
 
+std::string cleanDiscordTextForFont(const std::string& raw,
+                                      const std::vector<Channel>* channels = nullptr) {
+    // 1) Replace Discord custom emojis (<a:name:123> / <:name:123>) and channel mentions (<#123>)
+    std::string expanded;
+    expanded.reserve(raw.size());
+    for (size_t i = 0; i < raw.size();) {
+        if (raw[i] == '<' && i + 3 < raw.size()) {
+            const size_t close = raw.find('>', i + 1);
+            if (close != std::string::npos && (close - i) <= 64) {
+                const std::string inner = raw.substr(i + 1, close - i - 1);
+                if (inner.rfind(":", 0) == 0 || inner.rfind("a:", 0) == 0) {
+                    const size_t p1 = inner.find(':');
+                    const size_t p2 = (p1 != std::string::npos) ? inner.find(':', p1 + 1) : std::string::npos;
+                    if (p2 != std::string::npos && p2 > p1 + 1) {
+                        expanded += ":" + inner.substr(p1 + 1, p2 - p1 - 1) + ":";
+                        i = close + 1;
+                        continue;
+                    }
+                } else if (inner.size() > 1 && inner[0] == '#') {
+                    const std::string cid = inner.substr(1);
+                    std::string resolved = "#channel";
+                    if (channels) {
+                        for (const auto& ch : *channels) {
+                            if (ch.id == cid && !ch.name.empty()) {
+                                resolved = "#" + ch.name;
+                                break;
+                            }
+                        }
+                    }
+                    expanded += resolved;
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        expanded.push_back(raw[i++]);
+    }
+
+    // 2) Strip 4-byte Unicode emoji (U+10000+) & U+FE0F / U+200D that DejaVuSans renders as tofu boxes
+    std::string out;
+    out.reserve(expanded.size());
+    for (size_t i = 0; i < expanded.size();) {
+        const uint8_t c = static_cast<uint8_t>(expanded[i]);
+        if (c < 0x80u) {
+            out.push_back(static_cast<char>(c));
+            ++i;
+        } else if ((c & 0xE0u) == 0xC0u && i + 1 < expanded.size()) {
+            out.push_back(expanded[i]);
+            out.push_back(expanded[i + 1]);
+            i += 2;
+        } else if ((c & 0xF0u) == 0xE0u && i + 2 < expanded.size()) {
+            const uint32_t cp = ((static_cast<uint32_t>(c) & 0x0Fu) << 12) |
+                                ((static_cast<uint32_t>(static_cast<uint8_t>(expanded[i + 1])) & 0x3Fu) << 6) |
+                                (static_cast<uint32_t>(static_cast<uint8_t>(expanded[i + 2])) & 0x3Fu);
+            if (cp == 0x200Du || (cp >= 0xFE00u && cp <= 0xFE0Fu) ||
+                (cp >= 0x2600u && cp <= 0x27BFu)) {
+                i += 3;
+            } else {
+                out.push_back(expanded[i]);
+                out.push_back(expanded[i + 1]);
+                out.push_back(expanded[i + 2]);
+                i += 3;
+            }
+        } else if ((c & 0xF8u) == 0xF0u && i + 3 < expanded.size()) {
+            i += 4;
+        } else {
+            ++i;
+        }
+    }
+    return out;
+}
+
 std::string formatShortTime(const std::string& isoTs) {
     // ISO-8601 "2026-12-22T23:14:05.123000+00:00" -> "23:14"
     const size_t tPos = isoTs.find('T');
@@ -1154,7 +1226,8 @@ void AppUi::render(const UiViewState& state, const AvatarCache* avatars) {
             // Server Channel Row: crisp # or Voice icon
             const SDL_Color glyphCol = isVoiceNow ? kColGreen : kColSubtle;
             drawText(ch.isVoiceLike() ? ")))" : "#", kRailW + 20, cy + 8, glyphCol, fontRegular_);
-            std::string cname = ch.name;
+            std::string cname = cleanDiscordTextForFont(ch.name);
+            if (cname.empty()) cname = ch.name;
             if (cname.size() > 21) cname = cname.substr(0, 20) + ".";
             drawText(cname, kRailW + (ch.isVoiceLike() ? 52 : 42), cy + 8,
                      isVoiceNow ? kColGreen : ((isSel || isActiveText) ? kColText : kColMuted),
@@ -1255,8 +1328,10 @@ void AppUi::render(const UiViewState& state, const AvatarCache* avatars) {
         drawText(tr(es, "Select a server or Direct Message", "Selecciona un servidor o Mensaje Directo"),
                  kChatX + 24, 17, kColSubtle, fontRegular_);
     } else {
+        std::string cleanTopChan = cleanDiscordTextForFont(activeChanName);
+        if (cleanTopChan.empty()) cleanTopChan = activeChanName;
         drawText(activeIsDm ? "@" : "#", kChatX + 24, 15, kColMuted, fontTitle_);
-        drawText(activeChanName, kChatX + 52, 17, kColText, fontRegular_, 520);
+        drawText(cleanTopChan, kChatX + 52, 17, kColText, fontRegular_, 520);
     }
 
     // Right status badges inside Chat Top Bar
@@ -1300,25 +1375,34 @@ void AppUi::render(const UiViewState& state, const AvatarCache* avatars) {
                  kChatX + 74, chatTopY + 98, kColAccentText, fontRegular_, kChatW - 148);
         drawText(snap.configError, kChatX + 74, chatTopY + 146, kColSubtle, fontSmall_, kChatW - 148);
     } else if (!snap.messages.empty()) {
-        // Real Discord Message Feed (grouped by author, circular avatars, crisp typography, NO grey boxes!)
+        // Real Discord Message Feed with EXACT wrapped surface height (fixes multi-line \n overlaps!)
+        // and clip rect so tall messages never bleed over top/bottom bars.
+        SDL_Rect chatClip { kChatX, chatTopY, kChatW, inputBarY - chatTopY - 8 };
+        SDL_RenderSetClipRect(renderer_, &chatClip);
+
         int my = inputBarY - 18;
         const int total = static_cast<int>(snap.messages.size());
         const int startIdx = std::max(0, std::min(total - 1, total - 1 - state.messageScrollOffset));
         const int msgTextW = kChatW - 130;
 
-        for (int i = startIdx; i >= 0 && my > chatTopY + 36; --i) {
+        for (int i = startIdx; i >= 0 && my > chatTopY + 12; --i) {
             const auto& msg = snap.messages[static_cast<size_t>(i)];
             const bool grouped = (i > 0 &&
                                   !msg.authorId.empty() &&
                                   snap.messages[static_cast<size_t>(i - 1)].authorId == msg.authorId);
 
-            // Estimate wrapped height cleanly
-            const std::string bodyText = msg.content.size() > 360 ? (msg.content.substr(0, 357) + "...") : msg.content;
-            const int approxLines = std::max(1, static_cast<int>((bodyText.size() + 84) / 85));
-            const int bodyH = approxLines * 25;
-            const int rowH = grouped ? (bodyH + 6) : (bodyH + 38);
+            std::string bodyText = cleanDiscordTextForFont(msg.content, &snap.channels);
+            if (bodyText.empty()) bodyText = msg.content;
+            if (bodyText.size() > 600) bodyText = bodyText.substr(0, 597) + "...";
+
+            // Render wrapped body ONCE to get exact pixel height (accounts for \n newlines & wrapping!)
+            SDL_Surface* bodySurf = (fontRegular_ && !bodyText.empty())
+                ? TTF_RenderUTF8_Blended_Wrapped(fontRegular_, bodyText.c_str(), kColBody, static_cast<Uint32>(msgTextW))
+                : nullptr;
+            const int bodyH = bodySurf ? std::max(24, bodySurf->h) : 24;
+            const int bodyW = bodySurf ? bodySurf->w : 0;
+            const int rowH = grouped ? (bodyH + 8) : (bodyH + 40);
             my -= rowH;
-            if (my < chatTopY + 8) break;
 
             if (!grouped) {
                 const int avCx = kChatX + 46;
@@ -1333,27 +1417,48 @@ void AppUi::render(const UiViewState& state, const AvatarCache* avatars) {
                     ini[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(ini[0])));
                     drawText(ini, avCx - 6, avCy - 11, kColText, fontRegular_);
                 }
+                std::string cleanAuthor = cleanDiscordTextForFont(msg.authorName);
+                if (cleanAuthor.empty()) cleanAuthor = msg.authorName;
                 const SDL_Color nameCol = (msg.authorId == snap.selfUser.id && !snap.selfUser.id.empty())
                     ? kColAccentText : kColText;
-                drawText(msg.authorName, kChatX + 82, my + 4, nameCol, fontRegular_, 460);
+                drawText(cleanAuthor, kChatX + 82, my + 4, nameCol, fontRegular_, 460);
                 const std::string shortTs = formatShortTime(msg.timestamp);
                 if (!shortTs.empty()) {
-                    const int nw = measureTextWidth(msg.authorName, fontRegular_);
+                    const int nw = measureTextWidth(cleanAuthor, fontRegular_);
                     drawText(shortTs, kChatX + 94 + std::min(nw, 440), my + 8, kColSubtle, fontSmall_);
                 }
-                drawText(bodyText, kChatX + 82, my + 30, kColBody, fontRegular_, msgTextW);
+                if (bodySurf) {
+                    SDL_Texture* bodyTex = SDL_CreateTextureFromSurface(renderer_, bodySurf);
+                    if (bodyTex) {
+                        SDL_Rect dst { kChatX + 82, my + 30, bodyW, bodySurf->h };
+                        SDL_RenderCopy(renderer_, bodyTex, nullptr, &dst);
+                        SDL_DestroyTexture(bodyTex);
+                    }
+                    SDL_FreeSurface(bodySurf);
+                }
                 my -= 8;  // extra breathing room between distinct authors
             } else {
-                drawText(bodyText, kChatX + 82, my + 2, kColBody, fontRegular_, msgTextW);
+                if (bodySurf) {
+                    SDL_Texture* bodyTex = SDL_CreateTextureFromSurface(renderer_, bodySurf);
+                    if (bodyTex) {
+                        SDL_Rect dst { kChatX + 82, my + 2, bodyW, bodySurf->h };
+                        SDL_RenderCopy(renderer_, bodyTex, nullptr, &dst);
+                        SDL_DestroyTexture(bodyTex);
+                    }
+                    SDL_FreeSurface(bodySurf);
+                }
             }
+            if (my < chatTopY + 8) break;
         }
         // Discord-style channel welcome banner above messages when there's vertical room
         if (my > chatTopY + 140 && !activeChanName.empty()) {
+            std::string cleanBannerChan = cleanDiscordTextForFont(activeChanName);
+            if (cleanBannerChan.empty()) cleanBannerChan = activeChanName;
             const int wy = std::max(chatTopY + 24, my - 126);
             drawFilledCircle(kChatX + 54, wy + 28, 28, kColHover);
             drawText(activeIsDm ? "@" : "#", kChatX + 43, wy + 13, kColText, fontTitle_);
             drawText(std::string(tr(es, "Welcome to ", "Bienvenido a ")) +
-                         (activeIsDm ? "@" : "#") + activeChanName + "!",
+                         (activeIsDm ? "@" : "#") + cleanBannerChan + "!",
                      kChatX + 98, wy + 6, kColText, fontTitle_, kChatW - 140);
             drawText(activeIsDm
                          ? tr(es, "This is the beginning of your direct message history.",
@@ -1363,6 +1468,7 @@ void AppUi::render(const UiViewState& state, const AvatarCache* avatars) {
                      kChatX + 98, wy + 40, kColMuted, fontSmall_, kChatW - 140);
             drawRect(kChatX + 26, wy + 80, kChatW - 52, 1, kColDivider);
         }
+        SDL_RenderSetClipRect(renderer_, nullptr);
     } else {
         drawText(activeChanName.empty()
                      ? tr(es, "Pick Direct Messages (top icon) or a server on the left with D-Pad + [X].",

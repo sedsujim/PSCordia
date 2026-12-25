@@ -674,7 +674,9 @@ int main(int /*argc*/, char* /*argv*/[]) {
                     } else if (view.snapshot.voiceStatus == VoiceStatus::Connected) {
                         ipcClient.sendCommand(ipc::makeCmdStartGoLive());
                     } else {
-                        view.bannerError = "Conecta a un canal de voz antes de usar Go Live";
+                        view.bannerError = view.uiSpanish
+                            ? "Conecta a un canal de voz antes de usar Go Live"
+                            : "Join a voice channel before using Go Live";
                     }
                 }
                 if (pad.justPressed(PadButton::Circle) && view.daemonConnected) {
@@ -709,7 +711,9 @@ int main(int /*argc*/, char* /*argv*/[]) {
                     } else if (view.snapshot.voiceStatus == VoiceStatus::Connected) {
                         ipcClient.sendCommand(ipc::makeCmdStartGoLive());
                     } else {
-                        view.bannerError = "Conecta a un canal de voz antes de usar Go Live";
+                        view.bannerError = view.uiSpanish
+                            ? "Conecta a un canal de voz antes de usar Go Live"
+                            : "Join a voice channel before using Go Live";
                     }
                 }
 
@@ -724,8 +728,13 @@ int main(int /*argc*/, char* /*argv*/[]) {
                 if (pad.justPressed(PadButton::Up)) {
                     if (view.activePane == UiPane::Guilds && view.selectedGuildIdx > 0) {
                         --view.selectedGuildIdx;
-                    } else if (view.activePane == UiPane::Channels && view.selectedChannelIdx > 0) {
-                        --view.selectedChannelIdx;
+                    } else if (view.activePane == UiPane::Channels && !view.snapshot.channels.empty()) {
+                        if (view.selectedChannelIdx > 0) {
+                            --view.selectedChannelIdx;
+                        } else {
+                            // Wrap to bottom so Voice Channels are 1 press away even in 100+ channel servers!
+                            view.selectedChannelIdx = static_cast<int>(view.snapshot.channels.size()) - 1;
+                        }
                     } else if (view.activePane == UiPane::Messages &&
                                view.messageScrollOffset + 1 < static_cast<int>(view.snapshot.messages.size())) {
                         ++view.messageScrollOffset;
@@ -737,9 +746,12 @@ int main(int /*argc*/, char* /*argv*/[]) {
                     if (view.activePane == UiPane::Guilds &&
                         view.selectedGuildIdx < static_cast<int>(view.snapshot.guilds.size())) {
                         ++view.selectedGuildIdx;
-                    } else if (view.activePane == UiPane::Channels &&
-                               view.selectedChannelIdx + 1 < static_cast<int>(view.snapshot.channels.size())) {
-                        ++view.selectedChannelIdx;
+                    } else if (view.activePane == UiPane::Channels && !view.snapshot.channels.empty()) {
+                        if (view.selectedChannelIdx + 1 < static_cast<int>(view.snapshot.channels.size())) {
+                            ++view.selectedChannelIdx;
+                        } else {
+                            view.selectedChannelIdx = 0;
+                        }
                     } else if (view.activePane == UiPane::Messages && view.messageScrollOffset > 0) {
                         --view.messageScrollOffset;
                     }
