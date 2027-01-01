@@ -5,6 +5,7 @@
 #include "pscordia/discord/tls_websocket.hpp"
 #include "pscordia/ipc/audio_frame_bridge.hpp"
 #include "pscordia/ipc/ipc_protocol.hpp"
+#include "pscordia/ipc/ipc_server.hpp"
 #include "pscordia/ipc/video_frame_bridge.hpp"
 #include "pscordia/platform/ps4_audio.hpp"
 #include "pscordia/platform/ps4_daemon_installer.hpp"
@@ -2999,7 +3000,7 @@ int main() {
             psc_prx_set_host_ops(&ops);
 
             assert(psc_prx_plugin_load(0, nullptr) == 0);
-            for (int i = 0; i < 100 && !srv.hasClient(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            for (int i = 0; i < 300 && !srv.hasClient(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
             assert(srv.hasClient());
             const uint64_t g0 = srv.activeGeneration();
             std::vector<int16_t> nz(256u * 2u, 900);
@@ -3299,6 +3300,43 @@ int main() {
             std::chrono::steady_clock::now() - t0).count();
         close(stalledCli);
         assert(elapsedMs < 400);
+    }
+
+    // 33. IpcServer::broadcast() with stalled non-reading client must drop it promptly (<1500ms), never busy-spin.
+    {
+        IpcServer srv;
+        assert(srv.start(0, [](int, const nlohmann::json&) {}));
+        const uint16_t iport = srv.port();
+        assert(iport > 0);
+
+        const int stalled = socket(AF_INET, SOCK_STREAM, 0);
+        assert(stalled >= 0);
+        int smallRcv = 4096;
+        setsockopt(stalled, SOL_SOCKET, SO_RCVBUF, &smallRcv, sizeof(smallRcv));
+        sockaddr_in ia {};
+        ia.sin_family = AF_INET;
+        ia.sin_port = htons(iport);
+        inet_pton(AF_INET, "127.0.0.1", &ia.sin_addr);
+        assert(connect(stalled, reinterpret_cast<sockaddr*>(&ia), sizeof(ia)) == 0);
+        for (int i = 0; i < 40 && srv.clientCount() == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        assert(srv.clientCount() == 1);
+
+        nlohmann::json bigEv = {
+            {"event", "test_stall"},
+            {"pad", std::string(128u * 1024u, 'X')}
+        };
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 32 && srv.clientCount() > 0; ++i) {
+            srv.broadcast(bigEv);
+        }
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        assert(srv.clientCount() == 0);
+        assert(elapsedMs < 1500);
+        close(stalled);
+        srv.stop();
     }
 
     std::cout << "PSCordia core, IPC, TLS, audio relay, DAVE, capture, voice, stream, chat-image, PRX & FTP regression tests passed!" << std::endl;

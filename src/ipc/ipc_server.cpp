@@ -3,15 +3,34 @@
 
 #include <arpa/inet.h>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 namespace pscordia {
+
+namespace {
+
+int64_t ipcNowMs() {
+#ifdef __PS4__
+    struct timespec ts {};
+    if (clock_gettime(4 /* FreeBSD/Orbis CLOCK_MONOTONIC */, &ts) == 0) {
+        return static_cast<int64_t>(ts.tv_sec) * 1000LL +
+               static_cast<int64_t>(ts.tv_nsec / 1000000L);
+    }
+#endif
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+}  // namespace
 
 IpcServer::~IpcServer() {
     stop();
@@ -68,6 +87,11 @@ bool IpcServer::start(uint16_t port, CommandHandler onCommand) {
         return false;
     }
 
+    socklen_t boundLen = sizeof(addr);
+    if (getsockname(listenFd_, reinterpret_cast<sockaddr*>(&addr), &boundLen) == 0) {
+        port_ = ntohs(addr.sin_port);
+    }
+
     running_.store(true, std::memory_order_release);
     if (!thread_.start([this]() { acceptAndPollLoop(); })) {
         PSC_LOG_ERROR("IPC", "IpcServer thread_.start() failed; closing listen socket");
@@ -106,6 +130,8 @@ size_t IpcServer::clientCount() const {
 }
 
 bool IpcServer::sendLine(int fd, const std::string& line) {
+    constexpr int64_t kSendDeadlineMs = 200;
+    const int64_t deadline = ipcNowMs() + kSendDeadlineMs;
     size_t sent = 0;
     while (sent < line.size()) {
 #ifdef MSG_NOSIGNAL
@@ -115,8 +141,25 @@ bool IpcServer::sendLine(int fd, const std::string& line) {
 #endif
         if (n > 0) {
             sent += static_cast<size_t>(n);
-        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        } else if (n < 0 && errno == EINTR) {
             continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            const int64_t now = ipcNowMs();
+            if (now >= deadline) {
+                return false;
+            }
+            const int64_t rem = deadline - now;
+            const int waitMs = static_cast<int>(rem > 25 ? 25 : rem);
+            pollfd pfd {};
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            const int prc = poll(&pfd, 1, waitMs);
+            if (prc < 0 && errno != EINTR) {
+                return false;
+            }
+            if (prc > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                return false;
+            }
         } else {
             return false;
         }
