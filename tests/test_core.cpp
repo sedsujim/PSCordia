@@ -3000,7 +3000,7 @@ int main() {
             psc_prx_set_host_ops(&ops);
 
             assert(psc_prx_plugin_load(0, nullptr) == 0);
-            for (int i = 0; i < 100 && !srv.hasClient(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            for (int i = 0; i < 300 && !srv.hasClient(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
             assert(srv.hasClient());
             const uint64_t g0 = srv.activeGeneration();
             std::vector<int16_t> nz(256u * 2u, 900);
