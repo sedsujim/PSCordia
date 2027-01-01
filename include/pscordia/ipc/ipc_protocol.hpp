@@ -11,7 +11,7 @@ namespace pscordia {
 
 constexpr const char* kIpcLoopbackHost = "127.0.0.1";
 constexpr uint16_t kDefaultIpcPort = 41907;
-constexpr const char* kDaemonBuildVersion = "1.6.3";
+constexpr const char* kDaemonBuildVersion = "1.6.4";
 
 enum class DaemonVersionRelation : uint8_t {
     Unknown = 0,

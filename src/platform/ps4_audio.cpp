@@ -410,10 +410,11 @@ bool Ps4Audio::tryOpenSingleCandidate(int32_t targetUserId,
         }
     }
 
-    const bool isHeadsetPort =
+    const bool isHeadsetOrBgmPort =
         (portType == static_cast<int32_t>(AudioOutPortPreference::Voice) ||
-         portType == static_cast<int32_t>(AudioOutPortPreference::Personal));
-    const bool confirmedUnrouted = isHeadsetPort && stateRc >= 0 && stateOutput == 0;
+         portType == static_cast<int32_t>(AudioOutPortPreference::Personal) ||
+         portType == static_cast<int32_t>(AudioOutPortPreference::Bgm));
+    const bool confirmedUnrouted = isHeadsetOrBgmPort && stateRc >= 0 && stateOutput == 0;
     if (confirmedUnrouted && !allowUnrouted) {
         char buf[160];
         std::snprintf(
@@ -491,10 +492,10 @@ bool Ps4Audio::openOutputPortForRole(bool allowUnroutedFallback, bool interrupti
     };
     const std::array<PortCandidate, 5> bgCandidates {{
         { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Bgm) },
-        { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Main) },
+        { userId_, static_cast<int32_t>(AudioOutPortPreference::Personal) },
         { userId_, static_cast<int32_t>(AudioOutPortPreference::Voice) },
-        { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Aux) },
-        { userId_, static_cast<int32_t>(AudioOutPortPreference::Personal) }
+        { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Main) },
+        { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Aux) }
     }};
     const std::array<PortCandidate, 4> fgCandidates {{
         { userId_, static_cast<int32_t>(AudioOutPortPreference::Voice) },

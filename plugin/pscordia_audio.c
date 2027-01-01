@@ -26,7 +26,10 @@ _Static_assert(sizeof(struct psc_timeval) == 16, "timeval must be 16 bytes");
 #define PSC_AUDIO_USER_SYSTEM   0xFF
 #define PSC_AUDIO_PORT_MAIN     0
 #define PSC_AUDIO_PORT_VOICE    2
+#define PSC_AUDIO_PORT_PERSONAL 3
+#define PSC_AUDIO_PORT_AUX      127
 #define PSC_AUDIO_FMT_S16_ST    1u
+#define PSC_AUDIO_ATTR_MIX_TO_MAIN 0x20000u
 #define PSC_AUDIO_RATE          48000u
 #define PSC_HW_GRAIN_FRAMES     256u
 #define PSC_MAX_RX_FRAMES       1024u
@@ -439,9 +442,40 @@ static int psc_send_ack(int32_t fd, uint32_t magic, uint32_t seq) {
     return psc_send_all(fd, (const uint8_t*)pkt, sizeof(pkt));
 }
 
-static int32_t psc_try_open_port(int32_t user_id, int32_t port_type, int require_routed) {
-    int32_t h = psc_aud_open(user_id, port_type, 0, PSC_HW_GRAIN_FRAMES, PSC_AUDIO_RATE, PSC_AUDIO_FMT_S16_ST);
+static void psc_fmt_diag_hex(char* out, size_t cap, const char* prefix, uint32_t v1, const char* mid, uint32_t v2) {
+    static const char kHex[] = "0123456789ABCDEF";
+    size_t pos = 0;
+    for (size_t i = 0; prefix[i] && pos + 1u < cap; ++i) {
+        out[pos++] = prefix[i];
+    }
+    for (int sh = 28; sh >= 0 && pos + 1u < cap; sh -= 4) {
+        out[pos++] = kHex[(v1 >> sh) & 0xFu];
+    }
+    for (size_t i = 0; mid[i] && pos + 1u < cap; ++i) {
+        out[pos++] = mid[i];
+    }
+    for (int sh = 28; sh >= 0 && pos + 1u < cap; sh -= 4) {
+        out[pos++] = kHex[(v2 >> sh) & 0xFu];
+    }
+    if (pos < cap) {
+        out[pos] = '\0';
+    }
+}
+
+static int32_t psc_try_open_port(int32_t user_id,
+                                 int32_t port_type,
+                                 uint32_t param,
+                                 int require_routed,
+                                 int32_t* out_last_rc) {
+    int32_t h = psc_aud_open(user_id, port_type, 0, PSC_HW_GRAIN_FRAMES, PSC_AUDIO_RATE, param);
+    if ((uint32_t)h == PSC_AUDIO_NOT_STARTED) {
+        (void)psc_aud_init();
+        h = psc_aud_open(user_id, port_type, 0, PSC_HW_GRAIN_FRAMES, PSC_AUDIO_RATE, param);
+    }
     if (h < 0) {
+        if (out_last_rc) {
+            *out_last_rc = h;
+        }
         return h;
     }
     if (require_routed) {
@@ -451,6 +485,9 @@ static int32_t psc_try_open_port(int32_t user_id, int32_t port_type, int require
         psc_copy(&st_out, g_port_state, sizeof(st_out));
         if (st_rc >= 0 && st_out == 0) {
             psc_aud_close(h);
+            if (out_last_rc) {
+                *out_last_rc = -1;
+            }
             return -1;
         }
     }
@@ -462,17 +499,21 @@ static int32_t psc_try_open_port(int32_t user_id, int32_t port_type, int require
 
     /* Probe one silent grain before claiming bridge ownership (AUD-2). */
     psc_zero(g_hw_bufs[0], sizeof(g_hw_bufs[0]));
-    if (psc_aud_out(h, g_hw_bufs[0]) < 0) {
+    int32_t probe_rc = psc_aud_out(h, g_hw_bufs[0]);
+    if (probe_rc < 0) {
         psc_aud_close(h);
+        if (out_last_rc) {
+            *out_last_rc = probe_rc;
+        }
         return -1;
     }
     return h;
 }
 
-static int32_t psc_open_game_audio_out_once(void) {
-    psc_sysmod_load(PSC_SYSMOD_AUDIOOUT);
-    psc_aud_init();
-    psc_user_init(NULL);
+static int32_t psc_open_game_audio_out_once(int32_t* out_last_rc) {
+    /* Never call sceUserServiceInitialize(NULL) or sceAudioOutInit() upfront inside a game:
+     * games may assert rc == 0 on their own init. Init AudioOut lazily on NOT_STARTED only. */
+    (void)psc_sysmod_load(PSC_SYSMOD_AUDIOOUT);
 
     int32_t ids[4] = { -1, -1, -1, -1 };
     int32_t login_user = 0x10000000;
@@ -485,43 +526,51 @@ static int32_t psc_open_game_audio_out_once(void) {
         }
     }
 
-    int32_t out_h = psc_try_open_port(login_user, PSC_AUDIO_PORT_VOICE, 1);
-    if (out_h >= 0) {
-        return out_h;
-    }
-    int32_t main_h = psc_try_open_port(PSC_AUDIO_USER_SYSTEM, PSC_AUDIO_PORT_MAIN, 0);
-    if (main_h >= 0) {
-        return main_h;
-    }
-    if ((uint32_t)main_h == PSC_AUDIO_NOT_STARTED) {
-        return -1;
-    }
-    out_h = psc_try_open_port(login_user, PSC_AUDIO_PORT_MAIN, 0);
-    if (out_h >= 0) {
-        return out_h;
-    }
-    return psc_try_open_port(0x10000000, PSC_AUDIO_PORT_MAIN, 0);
+    int32_t h;
+    /* 1. PERSONAL with MIX_TO_MAIN (routes cleanly on both DS4 3.5mm headsets & HDMI/TV). */
+    h = psc_try_open_port(login_user, PSC_AUDIO_PORT_PERSONAL, PSC_AUDIO_FMT_S16_ST | PSC_AUDIO_ATTR_MIX_TO_MAIN, 1, out_last_rc);
+    if (h >= 0) return h;
+    /* 2. VOICE (routed headset port). */
+    h = psc_try_open_port(login_user, PSC_AUDIO_PORT_VOICE, PSC_AUDIO_FMT_S16_ST, 1, out_last_rc);
+    if (h >= 0) return h;
+    /* 3. MAIN system user (routed). */
+    h = psc_try_open_port(PSC_AUDIO_USER_SYSTEM, PSC_AUDIO_PORT_MAIN, PSC_AUDIO_FMT_S16_ST, 1, out_last_rc);
+    if (h >= 0) return h;
+    /* 4. Unrouted/relaxed fallbacks across MAIN, PERSONAL, AUX, VOICE. */
+    h = psc_try_open_port(PSC_AUDIO_USER_SYSTEM, PSC_AUDIO_PORT_MAIN, PSC_AUDIO_FMT_S16_ST, 0, out_last_rc);
+    if (h >= 0) return h;
+    h = psc_try_open_port(login_user, PSC_AUDIO_PORT_MAIN, PSC_AUDIO_FMT_S16_ST, 0, out_last_rc);
+    if (h >= 0) return h;
+    h = psc_try_open_port(0x10000000, PSC_AUDIO_PORT_MAIN, PSC_AUDIO_FMT_S16_ST, 0, out_last_rc);
+    if (h >= 0) return h;
+    h = psc_try_open_port(login_user, PSC_AUDIO_PORT_PERSONAL, PSC_AUDIO_FMT_S16_ST, 0, out_last_rc);
+    if (h >= 0) return h;
+    h = psc_try_open_port(PSC_AUDIO_USER_SYSTEM, PSC_AUDIO_PORT_AUX, PSC_AUDIO_FMT_S16_ST, 0, out_last_rc);
+    if (h >= 0) return h;
+    return psc_try_open_port(login_user, PSC_AUDIO_PORT_VOICE, PSC_AUDIO_FMT_S16_ST, 0, out_last_rc);
 }
 
-static int32_t psc_connect_bridge(uint32_t* out_gen) {
+static int32_t psc_connect_bridge(uint32_t* out_gen, int32_t* out_step, int32_t* out_err) {
+    if (out_step) *out_step = 1;
+    if (out_err) *out_err = 0;
     int32_t fd = psc_sock(psc_af_inet(), psc_sock_stream(), 0);
     if (fd < 0) {
+        if (out_err) *out_err = psc_errno();
         return -1;
     }
 
+    if (out_step) *out_step = 2;
     int32_t flags = psc_fcntl(fd, psc_f_getfl(), 0);
     if (flags < 0 || psc_fcntl(fd, psc_f_setfl(), flags | psc_o_nonblock()) < 0) {
+        if (out_err) *out_err = psc_errno();
         psc_close(fd);
         return -1;
     }
 
     int32_t one = 1;
-    if (psc_setsockopt(fd, psc_ipproto_tcp(), psc_tcp_nodelay(), &one, (uint32_t)sizeof(one)) < 0) {
-        psc_close(fd);
-        return -1;
-    }
+    /* Best-effort TCP_NODELAY & SO_NOSIGPIPE: never abort bridge connect if a FW rejects them. */
+    (void)psc_setsockopt(fd, psc_ipproto_tcp(), psc_tcp_nodelay(), &one, (uint32_t)sizeof(one));
 #ifndef PSC_PRX_HOST_TEST
-    /* Best-effort: send() already passes PSC_MSG_NOSIGNAL. */
     (void)psc_setsockopt(fd, psc_sol_socket(), PSC_SO_NOSIGPIPE, &one, (uint32_t)sizeof(one));
 #endif
 
@@ -535,16 +584,20 @@ static int32_t psc_connect_bridge(uint32_t* out_gen) {
     addr.sin_port = psc_bswap16(psc_target_port());
     addr.sin_addr.s_addr = psc_bswap32(0x7F000001u);
 
+    if (out_step) *out_step = 3;
     int32_t rc = psc_conn(fd, (const struct psc_sockaddr*)&addr, (uint32_t)sizeof(addr));
     if (rc != 0) {
         int32_t err = psc_errno();
         if (err != psc_einprogress() && err != psc_eintr()) {
+            if (out_err) *out_err = err;
             psc_clear_active_fd(gen);
             psc_close(fd);
             return -1;
         }
+        if (out_step) *out_step = 4;
         const uint64_t deadline = psc_now_ms() + PSC_CONNECT_TIMEOUT_MS;
         int connected = 0;
+        int32_t last_err = 0;
         while (!psc_should_stop()) {
             uint64_t now = psc_now_ms();
             if (now >= deadline) {
@@ -558,7 +611,8 @@ static int32_t psc_connect_bridge(uint32_t* out_gen) {
             pfd.revents = 0;
             int32_t prc = psc_poll_raw(&pfd, 1u, wait_ms);
             if (prc < 0) {
-                if (psc_errno() == psc_eintr()) {
+                last_err = psc_errno();
+                if (last_err == psc_eintr()) {
                     continue;
                 }
                 break;
@@ -570,10 +624,13 @@ static int32_t psc_connect_bridge(uint32_t* out_gen) {
             uint32_t so_len = (uint32_t)sizeof(so_err);
             if (psc_getsockopt(fd, psc_sol_socket(), psc_so_error(), &so_err, &so_len) == 0 && so_err == 0) {
                 connected = 1;
+            } else {
+                last_err = (so_err != 0) ? so_err : psc_errno();
             }
             break;
         }
         if (!connected || psc_should_stop()) {
+            if (out_err) *out_err = last_err;
             psc_clear_active_fd(gen);
             psc_close(fd);
             return -1;
@@ -596,11 +653,15 @@ static void* psc_audio_worker(void* arg) {
     }
 
     psc_send_notification("PSCordia: Plugin de audio cargado");
-    psc_sleep_interruptible_ms(1500u);
+    psc_sleep_interruptible_ms(3500u);
 
     int32_t out_h = -1;
     uint32_t open_backoff_ms = 250u;
     uint32_t net_backoff_ms = 100u;
+    uint32_t open_fail_count = 0;
+    uint32_t net_fail_count = 0;
+    int reported_open_fail = 0;
+    int reported_net_fail = 0;
     int buf_idx = 0;
     uint32_t idle_seq = 0;
     int announced_active = 0;
@@ -608,26 +669,45 @@ static void* psc_audio_worker(void* arg) {
 
     while (!psc_should_stop()) {
         if (out_h < 0) {
-            out_h = psc_open_game_audio_out_once();
+            int32_t last_rc = 0;
+            out_h = psc_open_game_audio_out_once(&last_rc);
             if (out_h < 0) {
+                ++open_fail_count;
+                if (open_fail_count == 4u && !reported_open_fail) {
+                    reported_open_fail = 1;
+                    char msg[96];
+                    psc_fmt_diag_hex(msg, sizeof(msg), "PSCordia AudioOut err=0x", (uint32_t)last_rc, " cnt=0x", open_fail_count);
+                    psc_send_notification(msg);
+                }
                 psc_sleep_interruptible_ms(open_backoff_ms);
                 if (open_backoff_ms < 2000u) {
                     open_backoff_ms = (open_backoff_ms * 2u > 2000u) ? 2000u : (open_backoff_ms * 2u);
                 }
                 continue;
             }
+            open_fail_count = 0;
             open_backoff_ms = 250u;
         }
 
         uint32_t fd_gen = 0;
-        int32_t fd = psc_connect_bridge(&fd_gen);
+        int32_t conn_step = 0;
+        int32_t conn_err = 0;
+        int32_t fd = psc_connect_bridge(&fd_gen, &conn_step, &conn_err);
         if (fd < 0) {
+            ++net_fail_count;
+            if (net_fail_count == 4u && !reported_net_fail) {
+                reported_net_fail = 1;
+                char msg[96];
+                psc_fmt_diag_hex(msg, sizeof(msg), "PSCordia Relay step=0x", (uint32_t)conn_step, " err=0x", (uint32_t)conn_err);
+                psc_send_notification(msg);
+            }
             psc_sleep_interruptible_ms(net_backoff_ms);
             if (net_backoff_ms < 500u) {
                 net_backoff_ms = (net_backoff_ms * 2u > 500u) ? 500u : (net_backoff_ms * 2u);
             }
             continue;
         }
+        net_fail_count = 0;
 
         if (!psc_send_ack(fd, PSC_MAGIC_PSAI, ++idle_seq)) {
             psc_clear_active_fd(fd_gen);
@@ -881,7 +961,7 @@ static int32_t psc_stop_and_join(void) {
 PSC_PUBLIC const char* g_pluginName = "pscordia_audio";
 PSC_PUBLIC const char* g_pluginDesc = "PSCordia In-Game Discord Voice Audio Bridge";
 PSC_PUBLIC const char* g_pluginAuth = "PSCordia";
-PSC_PUBLIC uint32_t g_pluginVersion = 0x00010100u;
+PSC_PUBLIC uint32_t g_pluginVersion = 0x00010200u;
 
 PSC_PUBLIC int32_t plugin_load(int32_t argc, const char* argv[]) {
     (void)argc;

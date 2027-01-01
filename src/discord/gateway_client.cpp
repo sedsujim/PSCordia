@@ -4,11 +4,28 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <ctime>
 #include <nlohmann/json.hpp>
 #include <thread>
 #include <unordered_map>
 
 namespace pscordia {
+
+namespace {
+
+int64_t gwNowMs() {
+#ifdef __PS4__
+    struct timespec ts {};
+    if (clock_gettime(4 /* FreeBSD/Orbis CLOCK_MONOTONIC */, &ts) == 0) {
+        return static_cast<int64_t>(ts.tv_sec) * 1000LL +
+               static_cast<int64_t>(ts.tv_nsec / 1000000L);
+    }
+#endif
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+}  // namespace
 
 GatewayClient::GatewayClient(const AppConfig& config)
     : config_(config), auth_(config) {}
@@ -244,7 +261,7 @@ void GatewayClient::runLoop() {
             backoffSec = 2;
             lastSeq_ = -1;
             heartbeatIntervalMs_ = 41250;
-            auto lastHeartbeat = std::chrono::system_clock::now();
+            int64_t lastHeartbeatMs = gwNowMs();
             bool identified = false;
 
             PSC_LOG_INFO("GW", "Connected to Discord Gateway v10");
@@ -278,10 +295,10 @@ void GatewayClient::runLoop() {
                 }
 
                 if (identified) {
-                    const auto now = std::chrono::system_clock::now();
-                    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastHeartbeat).count();
+                    const int64_t nowMs = gwNowMs();
+                    const int64_t elapsed = nowMs - lastHeartbeatMs;
                     if (elapsed < 0) {
-                        lastHeartbeat = now;
+                        lastHeartbeatMs = nowMs;
                     } else if (elapsed >= heartbeatIntervalMs_) {
                         nlohmann::json hb = {
                             {"op", 1},
@@ -289,7 +306,7 @@ void GatewayClient::runLoop() {
                         };
                         ws_.sendText(hb.dump());
                         PSC_LOG_INFO("GW", "Sent OP 1 Heartbeat (seq=" + std::to_string(lastSeq_) + ")");
-                        lastHeartbeat = now;
+                        lastHeartbeatMs = nowMs;
                     }
                 }
             }

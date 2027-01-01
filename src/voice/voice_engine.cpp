@@ -537,7 +537,7 @@ void VoiceEngine::gatewayLoop(uint64_t gen) {
     mlsInvalidCount_ = 0;
     useAes256Gcm_ = false;
 
-    auto lastHb = std::chrono::system_clock::now();
+    int64_t lastHbMs = nowSystemMs();
     bool loggedFirstVoiceHb = false;
 
     while (running_.load(std::memory_order_relaxed) && vws_.isConnected()) {
@@ -560,13 +560,12 @@ void VoiceEngine::gatewayLoop(uint64_t gen) {
             break;
         }
 
-        const auto now = std::chrono::system_clock::now();
-        const auto hbElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastHb).count();
+        const int64_t nowMs = nowSystemMs();
+        const int64_t hbElapsedMs = nowMs - lastHbMs;
         if (hbElapsedMs < 0) {
-            lastHb = now;
+            lastHbMs = nowMs;
         } else if (hbElapsedMs >= heartbeatIntervalMs_) {
-            const uint64_t nonce = static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
+            const uint64_t nonce = static_cast<uint64_t>(nowMs);
             nlohmann::json hb = {
                 {"op", 3},
                 {"d", {
@@ -579,7 +578,7 @@ void VoiceEngine::gatewayLoop(uint64_t gen) {
                 PSC_LOG_INFO("VOICE", "Sent Voice OP 3 Heartbeat");
                 loggedFirstVoiceHb = true;
             }
-            lastHb = now;
+            lastHbMs = nowMs;
         }
     }
 

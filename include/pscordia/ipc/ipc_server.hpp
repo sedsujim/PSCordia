@@ -28,6 +28,7 @@ public:
 
     bool start(uint16_t port, CommandHandler onCommand);
     void stop();
+    uint16_t port() const { return port_; }
 
     void broadcast(const nlohmann::json& eventObj);
     void sendTo(int clientFd, const nlohmann::json& eventObj);
