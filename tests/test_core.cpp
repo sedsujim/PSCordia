@@ -3011,6 +3011,103 @@ int main() {
             assert(psc_prx_plugin_unload(0, nullptr) == 0);
             srv.stop();
         }
+        // 29c-bis: PS4 game sandbox fcntl() -> EACCES (0xD) fallback connects & plays non-zero PCM.
+        {
+            static std::atomic<int> nonZeroPlayed{0};
+            nonZeroPlayed.store(0);
+            PscPrxHostOps ops {};
+            ops.getpid = []() -> int32_t { return 99; };
+            ops.get_app_info = [](int32_t, PscAppInfo* info) -> int32_t {
+                std::memset(info, 0, sizeof(*info));
+                std::memcpy(info->title_id, "CUSA28863", 9);
+                return 0;
+            };
+            ops.send_notification = [](int32_t, PscNotifReq*, size_t, int32_t) -> int32_t { return 0; };
+            ops.usleep = [](uint32_t us) -> int32_t {
+                std::this_thread::sleep_for(std::chrono::microseconds(std::min<uint32_t>(us, 10000u)));
+                return 0;
+            };
+            ops.now_ms = []() -> uint64_t {
+                return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+            };
+            ops.pthread_create = [](PscPthread* t, const void*, void* (*entry)(void*), void* arg, const char*) -> int32_t {
+                pthread_t pt {};
+                const int rc = pthread_create(&pt, nullptr, entry, arg);
+                if (rc == 0) *t = reinterpret_cast<void*>(pt);
+                return rc;
+            };
+            ops.pthread_join = [](PscPthread t, void** v) -> int32_t {
+                return pthread_join(reinterpret_cast<pthread_t>(t), v);
+            };
+            ops.sysmod_load_internal = [](uint32_t) -> int32_t { return 0; };
+            ops.user_service_init = [](void*) -> int32_t { return 0; };
+            ops.user_service_get_login_list = [](int32_t* ids) -> int32_t { ids[0] = 0x10000001; return 0; };
+            ops.audio_out_init = []() -> int32_t { return 0; };
+            ops.audio_out_open = [](int32_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t) -> int32_t { return 7; };
+            ops.audio_out_set_volume = [](int32_t, int32_t, int32_t*) -> int32_t { return 0; };
+            ops.audio_out_get_port_state = [](int32_t, void* st) -> int32_t {
+                uint16_t routed = 1u; std::memcpy(st, &routed, sizeof(routed)); return 0;
+            };
+            ops.audio_out_output = [](int32_t, const void* ptr) -> int32_t {
+                const auto* s = static_cast<const int16_t*>(ptr);
+                for (int i = 0; i < 512; ++i) {
+                    if (s[i] != 0) {
+                        nonZeroPlayed.fetch_add(1, std::memory_order_relaxed);
+                        break;
+                    }
+                }
+                return 0;
+            };
+            ops.audio_out_close = [](int32_t) -> int32_t { return 0; };
+            ops.sock_open = [](int32_t d, int32_t t, int32_t p) -> int32_t { return socket(d, t, p); };
+            ops.sock_connect = [](int32_t fd, const struct psc_sockaddr* a, uint32_t) -> int32_t {
+                const auto* in = reinterpret_cast<const struct psc_sockaddr_in*>(a);
+                sockaddr_in dst {}; dst.sin_family = AF_INET; dst.sin_port = in->sin_port; dst.sin_addr.s_addr = in->sin_addr.s_addr;
+                return connect(fd, reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+            };
+            ops.sock_fcntl = [](int32_t, int32_t, int32_t) -> int32_t { errno = EACCES; return -1; };
+            ops.sock_send = [](int32_t fd, const void* b, size_t l, int32_t f) -> int64_t { return send(fd, b, l, f); };
+            ops.sock_recv = [](int32_t fd, void* b, size_t l, int32_t f) -> int64_t { return recv(fd, b, l, f); };
+            ops.sock_setsockopt = [](int32_t fd, int32_t lv, int32_t op, const void* v, uint32_t ol) -> int32_t { return setsockopt(fd, lv, op, v, ol); };
+            ops.sock_getsockopt = [](int32_t fd, int32_t lv, int32_t op, void* v, uint32_t* ol) -> int32_t {
+                socklen_t sl = *ol; const int rc = getsockopt(fd, lv, op, v, &sl); *ol = sl; return rc;
+            };
+            ops.sock_poll = [](struct psc_pollfd* fds, uint32_t n, int32_t msT) -> int32_t {
+                pollfd h[2] {}; for (uint32_t i = 0; i < n; ++i) { h[i].fd = fds[i].fd; h[i].events = fds[i].events; }
+                const int rc = poll(h, n, msT);
+                for (uint32_t i = 0; i < n; ++i) fds[i].revents = h[i].revents;
+                return rc;
+            };
+            ops.sock_shutdown = [](int32_t fd, int32_t how) -> int32_t { return shutdown(fd, how); };
+            ops.sock_close = [](int32_t fd) -> int32_t { return close(fd); };
+            ops.get_errno = []() -> int32_t { return errno; };
+            ops.err_eintr = EINTR; ops.err_eagain = EAGAIN; ops.err_ewouldblock = EWOULDBLOCK; ops.err_einprogress = EINPROGRESS;
+            ops.f_getfl = F_GETFL; ops.f_setfl = F_SETFL; ops.o_nonblock = O_NONBLOCK;
+            ops.af_inet = AF_INET; ops.sock_stream = SOCK_STREAM; ops.ipproto_tcp = IPPROTO_TCP;
+            ops.tcp_nodelay = TCP_NODELAY; ops.sol_socket = SOL_SOCKET; ops.so_error = SO_ERROR; ops.msg_nosignal = MSG_NOSIGNAL;
+            ops.poll_in = POLLIN; ops.poll_out = POLLOUT; ops.poll_err = POLLERR; ops.poll_hup = POLLHUP; ops.poll_nval = POLLNVAL;
+
+            AudioFrameServer srv;
+            assert(srv.start(0));
+            ops.bridge_port = srv.boundPort();
+            psc_prx_set_host_ops(&ops);
+
+            assert(psc_prx_plugin_load(0, nullptr) == 0);
+            for (int i = 0; i < 300 && !srv.hasClient(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            assert(srv.hasClient());
+            const uint64_t g0 = srv.activeGeneration();
+            std::vector<int16_t> nz(256u * 2u, 900);
+            assert(srv.publishStereoGrain(nz.data(), 256u));
+            for (int i = 0; i < 50 && nonZeroPlayed.load(std::memory_order_relaxed) < 1; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            assert(nonZeroPlayed.load(std::memory_order_relaxed) >= 1);
+            assert(srv.hasClient());
+            assert(srv.activeGeneration() == g0);
+            assert(psc_prx_plugin_unload(0, nullptr) == 0);
+            srv.stop();
+        }
         // 29d: Cross-connection write-barrier test (REL-1): completing an in-flight write from
         // connection A MUST NEVER credit connection B's PSAF counter!
         {

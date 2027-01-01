@@ -90,6 +90,8 @@ int32_t* __error(void);
 #define PSC_TCP_NODELAY         1
 #define PSC_SOL_SOCKET          0xFFFF
 #define PSC_SO_NOSIGPIPE        0x0800
+#define PSC_SO_SNDTIMEO         0x1005
+#define PSC_SO_RCVTIMEO         0x1006
 #define PSC_SO_ERROR            0x1007
 #define PSC_MSG_NOSIGNAL        0x20000
 #define PSC_F_GETFL             3
@@ -395,10 +397,35 @@ static int psc_is_transient_io_err(int32_t err) {
     return err == psc_eagain() || err == psc_ewouldblock();
 }
 
-static int psc_send_all(int32_t fd, const uint8_t* data, size_t len) {
+static int psc_send_all(int32_t fd, const uint8_t* data, size_t len, int is_nonblock) {
     size_t sent = 0;
     const uint64_t deadline = psc_now_ms() + PSC_SEND_BUDGET_MS;
     while (sent < len && !psc_should_stop()) {
+        if (!is_nonblock) {
+            uint64_t now = psc_now_ms();
+            if (now >= deadline) {
+                return 0;
+            }
+            struct psc_pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = psc_poll_out();
+            pfd.revents = 0;
+            uint64_t rem = deadline - now;
+            int32_t wait_ms = (rem > 15u) ? 15 : (int32_t)rem;
+            int32_t prc = psc_poll_raw(&pfd, 1u, wait_ms);
+            if (prc < 0) {
+                if (psc_errno() == psc_eintr()) {
+                    continue;
+                }
+                return 0;
+            }
+            if (prc == 0) {
+                continue;
+            }
+            if ((pfd.revents & (psc_poll_err() | psc_poll_hup() | psc_poll_nval())) != 0) {
+                return 0;
+            }
+        }
         int64_t n = psc_send_raw(fd, data + sent, len - sent, psc_msg_nosignal());
         if (n > 0) {
             sent += (size_t)n;
@@ -435,11 +462,11 @@ static int psc_send_all(int32_t fd, const uint8_t* data, size_t len) {
     return sent == len;
 }
 
-static int psc_send_ack(int32_t fd, uint32_t magic, uint32_t seq) {
+static int psc_send_ack(int32_t fd, uint32_t magic, uint32_t seq, int is_nonblock) {
     uint32_t pkt[2];
     pkt[0] = magic;
     pkt[1] = seq;
-    return psc_send_all(fd, (const uint8_t*)pkt, sizeof(pkt));
+    return psc_send_all(fd, (const uint8_t*)pkt, sizeof(pkt), is_nonblock);
 }
 
 static void psc_fmt_diag_hex(char* out, size_t cap, const char* prefix, uint32_t v1, const char* mid, uint32_t v2) {
@@ -550,7 +577,8 @@ static int32_t psc_open_game_audio_out_once(int32_t* out_last_rc) {
     return psc_try_open_port(login_user, PSC_AUDIO_PORT_VOICE, PSC_AUDIO_FMT_S16_ST, 0, out_last_rc);
 }
 
-static int32_t psc_connect_bridge(uint32_t* out_gen, int32_t* out_step, int32_t* out_err) {
+static int32_t psc_connect_bridge(uint32_t* out_gen, int* out_nonblock, int32_t* out_step, int32_t* out_err) {
+    if (out_nonblock) *out_nonblock = 0;
     if (out_step) *out_step = 1;
     if (out_err) *out_err = 0;
     int32_t fd = psc_sock(psc_af_inet(), psc_sock_stream(), 0);
@@ -560,18 +588,27 @@ static int32_t psc_connect_bridge(uint32_t* out_gen, int32_t* out_step, int32_t*
     }
 
     if (out_step) *out_step = 2;
+    /* Best-effort O_NONBLOCK: sandboxed PS4 retail games may reject fcntl with EACCES (0xD). */
+    int is_nonblock = 0;
     int32_t flags = psc_fcntl(fd, psc_f_getfl(), 0);
-    if (flags < 0 || psc_fcntl(fd, psc_f_setfl(), flags | psc_o_nonblock()) < 0) {
-        if (out_err) *out_err = psc_errno();
-        psc_close(fd);
-        return -1;
+    if (flags >= 0 && psc_fcntl(fd, psc_f_setfl(), flags | psc_o_nonblock()) >= 0) {
+        is_nonblock = 1;
     }
+    if (out_nonblock) *out_nonblock = is_nonblock;
 
     int32_t one = 1;
-    /* Best-effort TCP_NODELAY & SO_NOSIGPIPE: never abort bridge connect if a FW rejects them. */
+    /* Best-effort TCP_NODELAY, SO_NOSIGPIPE & socket timeouts: never abort bridge connect if a FW rejects them. */
     (void)psc_setsockopt(fd, psc_ipproto_tcp(), psc_tcp_nodelay(), &one, (uint32_t)sizeof(one));
 #ifndef PSC_PRX_HOST_TEST
     (void)psc_setsockopt(fd, psc_sol_socket(), PSC_SO_NOSIGPIPE, &one, (uint32_t)sizeof(one));
+    struct psc_timeval snd_tv;
+    snd_tv.tv_sec = 0;
+    snd_tv.tv_usec = 60000;
+    (void)psc_setsockopt(fd, psc_sol_socket(), PSC_SO_SNDTIMEO, &snd_tv, (uint32_t)sizeof(snd_tv));
+    struct psc_timeval rcv_tv;
+    rcv_tv.tv_sec = 0;
+    rcv_tv.tv_usec = 200000;
+    (void)psc_setsockopt(fd, psc_sol_socket(), PSC_SO_RCVTIMEO, &rcv_tv, (uint32_t)sizeof(rcv_tv));
 #endif
 
     uint32_t gen = psc_publish_active_fd(fd);
@@ -690,9 +727,10 @@ static void* psc_audio_worker(void* arg) {
         }
 
         uint32_t fd_gen = 0;
+        int fd_nonblock = 0;
         int32_t conn_step = 0;
         int32_t conn_err = 0;
-        int32_t fd = psc_connect_bridge(&fd_gen, &conn_step, &conn_err);
+        int32_t fd = psc_connect_bridge(&fd_gen, &fd_nonblock, &conn_step, &conn_err);
         if (fd < 0) {
             ++net_fail_count;
             if (net_fail_count == 4u && !reported_net_fail) {
@@ -709,7 +747,7 @@ static void* psc_audio_worker(void* arg) {
         }
         net_fail_count = 0;
 
-        if (!psc_send_ack(fd, PSC_MAGIC_PSAI, ++idle_seq)) {
+        if (!psc_send_ack(fd, PSC_MAGIC_PSAI, ++idle_seq, fd_nonblock)) {
             psc_clear_active_fd(fd_gen);
             psc_close(fd);
             psc_sleep_interruptible_ms(net_backoff_ms);
@@ -755,7 +793,7 @@ static void* psc_audio_worker(void* arg) {
                     pcm_pending = 0;
                     total_played_frames += (uint32_t)real_frames;
                     session_ok = 1;
-                    if (!psc_send_ack(fd, PSC_MAGIC_PSAF, total_played_frames)) {
+                    if (!psc_send_ack(fd, PSC_MAGIC_PSAF, total_played_frames, fd_nonblock)) {
                         break;
                     }
                     if (!announced_active) {
@@ -764,7 +802,7 @@ static void* psc_audio_worker(void* arg) {
                             (void)psc_thread_create(&notif_th, NULL, psc_notify_active_worker, NULL, "pscordia_ntf");
                         }
                     }
-                } else if (!psc_send_ack(fd, PSC_MAGIC_PSAI, ++idle_seq)) {
+                } else if (!psc_send_ack(fd, PSC_MAGIC_PSAI, ++idle_seq, fd_nonblock)) {
                     break;
                 }
                 continue;
@@ -849,7 +887,7 @@ static void* psc_audio_worker(void* arg) {
                             buf_idx ^= 1;
                             total_played_frames += PSC_HW_GRAIN_FRAMES;
                             session_ok = 1;
-                            if (!psc_send_ack(fd, PSC_MAGIC_PSAF, total_played_frames)) {
+                            if (!psc_send_ack(fd, PSC_MAGIC_PSAF, total_played_frames, fd_nonblock)) {
                                 send_failed = 1;
                                 break;
                             }
@@ -961,7 +999,7 @@ static int32_t psc_stop_and_join(void) {
 PSC_PUBLIC const char* g_pluginName = "pscordia_audio";
 PSC_PUBLIC const char* g_pluginDesc = "PSCordia In-Game Discord Voice Audio Bridge";
 PSC_PUBLIC const char* g_pluginAuth = "PSCordia";
-PSC_PUBLIC uint32_t g_pluginVersion = 0x00010200u;
+PSC_PUBLIC uint32_t g_pluginVersion = 0x00010300u;
 
 PSC_PUBLIC int32_t plugin_load(int32_t argc, const char* argv[]) {
     (void)argc;
