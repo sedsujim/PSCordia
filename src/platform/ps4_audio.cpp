@@ -1095,6 +1095,55 @@ bool Ps4Audio::tryRecoverOutputNonBlocking(uint32_t& bgmRecoveryRound, bool& out
     if (!hasHwOutOpen()) {
         return false;
     }
+#ifdef __PS4__
+    // Without sceAudioOutGetPortState on PS4, match openOutputPortForRole priority so HDMI/TV & headsets both work.
+    struct Cand { int32_t uid; int32_t port; };
+    if (isBackgroundDaemon_) {
+        const std::array<Cand, 5> bgCandidates {{
+            { userId_, static_cast<int32_t>(AudioOutPortPreference::Personal) },
+            { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Main) },
+            { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Bgm) },
+            { userId_, static_cast<int32_t>(AudioOutPortPreference::Voice) },
+            { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Aux) }
+        }};
+        for (const auto& c : bgCandidates) {
+            bool ignoredFull = false;
+            if (tryOpenSingleCandidate(c.uid, c.port, false, ignoredFull)) {
+                bgmRecoveryRound = 0;
+                outLogNextHwResume = true;
+                return true;
+            }
+        }
+        bool ignoredFull = false;
+        if (tryOpenSingleCandidate(kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Main), true, ignoredFull)) {
+            bgmRecoveryRound = 0;
+            outLogNextHwResume = true;
+            return true;
+        }
+        bgmRecoveryRound = 0;
+        return false;
+    } else {
+        const std::array<Cand, 4> fgCandidates {{
+            { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Main) },
+            { userId_, static_cast<int32_t>(AudioOutPortPreference::Personal) },
+            { userId_, static_cast<int32_t>(AudioOutPortPreference::Voice) },
+            { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Aux) }
+        }};
+        for (const auto& c : fgCandidates) {
+            bool ignoredFull = false;
+            if (tryOpenSingleCandidate(c.uid, c.port, false, ignoredFull)) {
+                outLogNextHwResume = true;
+                return true;
+            }
+        }
+        bool ignoredFull = false;
+        if (tryOpenSingleCandidate(kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Main), true, ignoredFull)) {
+            outLogNextHwResume = true;
+            return true;
+        }
+        return false;
+    }
+#else
     if (isBackgroundDaemon_) {
         if (bgmRecoveryRound < 4u) {
             bool sawFull = false;
@@ -1155,6 +1204,7 @@ bool Ps4Audio::tryRecoverOutputNonBlocking(uint32_t& bgmRecoveryRound, bool& out
         }
         return false;
     }
+#endif
 }
 
 void Ps4Audio::playbackLoop() {
