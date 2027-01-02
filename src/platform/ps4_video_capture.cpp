@@ -992,6 +992,8 @@ Ps4VideoCapture::CaptureRunOutcome Ps4VideoCapture::runHttpAnnexBFallback() {
     if (externalSourceUrl_.rfind("http://", 0) == 0) {
         urls.push_back(externalSourceUrl_);
     } else {
+        urls.push_back("http://127.0.0.1:7520/video.h264");
+        urls.push_back("http://127.0.0.1:9999/video.h264");
         urls.push_back("http://127.0.0.1:8080/video.h264");
         urls.push_back("http://127.0.0.1:8888/video.h264");
     }
