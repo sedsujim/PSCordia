@@ -284,7 +284,7 @@ if(PS4)
         message(FATAL_ERROR "Missing ${PKG_STAGING_DIR}/sce_sys/icon0.png")
     endif()
 
-    set(PSCORDIA_APP_VER "01.65" CACHE STRING "PS4 param.sfo APP_VER (XX.YY)")
+    set(PSCORDIA_APP_VER "01.66" CACHE STRING "PS4 param.sfo APP_VER (XX.YY)")
     add_dependencies(pscordia_ui pscordiad_self pscordia_audio_prx)
     add_self(pscordia_ui)
     # ATTRIBUTE bit 1 (0x2): assign Cross (X) as Enter in PS4 Common Dialog / IME keyboard.

@@ -68,7 +68,6 @@ int32_t sceUserServiceGetLoginUserIdList(int32_t* ids);
 int32_t sceAudioOutInit(void);
 int32_t sceAudioOutOpen(int32_t user_id, int32_t type, int32_t index, uint32_t len, uint32_t freq, uint32_t param);
 int32_t sceAudioOutSetVolume(int32_t handle, int32_t flag, int32_t* vol);
-int32_t sceAudioOutGetPortState(int32_t handle, void* state);
 int32_t sceAudioOutOutput(int32_t handle, const void* ptr);
 int32_t sceAudioOutClose(int32_t handle);
 
@@ -136,7 +135,8 @@ static int32_t psc_user_list(int32_t* ids) { return sceUserServiceGetLoginUserId
 static int32_t psc_aud_init(void) { return sceAudioOutInit(); }
 static int32_t psc_aud_open(int32_t u, int32_t t, int32_t idx, uint32_t len, uint32_t f, uint32_t p) { return sceAudioOutOpen(u, t, idx, len, f, p); }
 static int32_t psc_aud_vol(int32_t h, int32_t fl, int32_t* v) { return sceAudioOutSetVolume(h, fl, v); }
-static int32_t psc_aud_state(int32_t h, void* st) { return sceAudioOutGetPortState(h, st); }
+/* Never import/call sceAudioOutGetPortState on PS4: hard-crashes (CE-34878-0) on FW 9.00/10.x (see 0d5a7ec). */
+static int32_t psc_aud_state(int32_t h, void* st) { (void)h; (void)st; return -1; }
 static int32_t psc_aud_out(int32_t h, const void* p) { return sceAudioOutOutput(h, p); }
 static int32_t psc_aud_close(int32_t h) { return sceAudioOutClose(h); }
 static int32_t psc_sock(int32_t d, int32_t t, int32_t p) { return socket(d, t, p); }
@@ -557,11 +557,11 @@ static int32_t psc_open_game_audio_out_once(int32_t* out_last_rc) {
     /* 1. PERSONAL with MIX_TO_MAIN (routes cleanly on both DS4 3.5mm headsets & HDMI/TV). */
     h = psc_try_open_port(login_user, PSC_AUDIO_PORT_PERSONAL, PSC_AUDIO_FMT_S16_ST | PSC_AUDIO_ATTR_MIX_TO_MAIN, 1, out_last_rc);
     if (h >= 0) return h;
-    /* 2. VOICE (routed headset port). */
-    h = psc_try_open_port(login_user, PSC_AUDIO_PORT_VOICE, PSC_AUDIO_FMT_S16_ST, 1, out_last_rc);
-    if (h >= 0) return h;
-    /* 3. MAIN system user (routed). */
+    /* 2. MAIN system user (routed; avoids silent VOICE on TV/HDMI setups without GetPortState). */
     h = psc_try_open_port(PSC_AUDIO_USER_SYSTEM, PSC_AUDIO_PORT_MAIN, PSC_AUDIO_FMT_S16_ST, 1, out_last_rc);
+    if (h >= 0) return h;
+    /* 3. VOICE (routed headset port). */
+    h = psc_try_open_port(login_user, PSC_AUDIO_PORT_VOICE, PSC_AUDIO_FMT_S16_ST, 1, out_last_rc);
     if (h >= 0) return h;
     /* 4. Unrouted/relaxed fallbacks across MAIN, PERSONAL, AUX, VOICE. */
     h = psc_try_open_port(PSC_AUDIO_USER_SYSTEM, PSC_AUDIO_PORT_MAIN, PSC_AUDIO_FMT_S16_ST, 0, out_last_rc);
@@ -999,7 +999,7 @@ static int32_t psc_stop_and_join(void) {
 PSC_PUBLIC const char* g_pluginName = "pscordia_audio";
 PSC_PUBLIC const char* g_pluginDesc = "PSCordia In-Game Discord Voice Audio Bridge";
 PSC_PUBLIC const char* g_pluginAuth = "PSCordia";
-PSC_PUBLIC uint32_t g_pluginVersion = 0x00010300u;
+PSC_PUBLIC uint32_t g_pluginVersion = 0x00010400u;
 
 PSC_PUBLIC int32_t plugin_load(int32_t argc, const char* argv[]) {
     (void)argc;

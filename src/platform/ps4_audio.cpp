@@ -92,9 +92,6 @@ struct DynamicAudioApi {
     static int32_t staticOutClose(int32_t handle) {
         return sceAudioOutClose(handle);
     }
-    static int32_t staticOutGetPortState(int32_t handle, void* ptr) {
-        return sceAudioOutGetPortState(handle, ptr);
-    }
     static int32_t staticInInit() { return sceAudioInInit(); }
     static int32_t staticInOpen(int32_t userId, uint32_t type, uint32_t index, uint32_t len, uint32_t freq, uint32_t param) {
         return sceAudioInOpen(userId, type, index, len, freq, param);
@@ -113,7 +110,8 @@ struct DynamicAudioApi {
             outSetVolume = &staticOutSetVolume;
             outOutput = &staticOutOutput;
             outClose = &staticOutClose;
-            outGetPortState = &staticOutGetPortState;
+            // Intentionally leave outGetPortState null: sceAudioOutGetPortState crashes (CE-34878-0) on FW 9.00/10.x (see 0d5a7ec).
+            outGetPortState = nullptr;
             loadedOut = true;
             PSC_LOG_INFO("AUD", "Using statically linked libSceAudioOut imports");
         }
@@ -158,7 +156,8 @@ struct DynamicAudioApi {
                 outSetVolume = reinterpret_cast<AudioOutSetVolFn>(resolveOut("sceAudioOutSetVolume"));
                 outOutput = reinterpret_cast<AudioOutOutputFn>(resolveOut("sceAudioOutOutput"));
                 outClose = reinterpret_cast<AudioOutCloseFn>(resolveOut("sceAudioOutClose"));
-                outGetPortState = reinterpret_cast<AudioOutGetPortStateFn>(resolveOut("sceAudioOutGetPortState"));
+                // Intentionally leave outGetPortState null: sceAudioOutGetPortState crashes (CE-34878-0) on FW 9.00/10.x (see 0d5a7ec).
+                outGetPortState = nullptr;
                 loadedOut = (outInit && outOpen && outSetVolume && outOutput && outClose);
                 PSC_LOG_INFO("AUD", std::string("libSceAudioOut.sprx mod=") + std::to_string(outMod) +
                              " resolved=" + (loadedOut ? "1" : "0"));
@@ -490,6 +489,22 @@ bool Ps4Audio::openOutputPortForRole(bool allowUnroutedFallback, bool interrupti
         int32_t userId;
         int32_t portType;
     };
+#ifdef __PS4__
+    // Without sceAudioOutGetPortState on PS4, prefer universally routed ports first so HDMI/TV & headsets both work.
+    const std::array<PortCandidate, 5> bgCandidates {{
+        { userId_, static_cast<int32_t>(AudioOutPortPreference::Personal) },
+        { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Main) },
+        { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Bgm) },
+        { userId_, static_cast<int32_t>(AudioOutPortPreference::Voice) },
+        { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Aux) }
+    }};
+    const std::array<PortCandidate, 4> fgCandidates {{
+        { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Main) },
+        { userId_, static_cast<int32_t>(AudioOutPortPreference::Personal) },
+        { userId_, static_cast<int32_t>(AudioOutPortPreference::Voice) },
+        { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Aux) }
+    }};
+#else
     const std::array<PortCandidate, 5> bgCandidates {{
         { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Bgm) },
         { userId_, static_cast<int32_t>(AudioOutPortPreference::Personal) },
@@ -503,6 +518,7 @@ bool Ps4Audio::openOutputPortForRole(bool allowUnroutedFallback, bool interrupti
         { userId_, static_cast<int32_t>(AudioOutPortPreference::Personal) },
         { kSystemUserId, static_cast<int32_t>(AudioOutPortPreference::Aux) }
     }};
+#endif
 
     if (isBackgroundDaemon_) {
         for (const auto& cand : bgCandidates) {

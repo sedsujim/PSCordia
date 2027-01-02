@@ -29,7 +29,6 @@ int32_t sceAudioOutOpen(int32_t userId,
 int32_t sceAudioOutSetVolume(int32_t handle, int32_t flag, int32_t* vol);
 int32_t sceAudioOutOutput(int32_t handle, const void* ptr);
 int32_t sceAudioOutClose(int32_t handle);
-int32_t sceAudioOutGetPortState(int32_t handle, void* state);
 
 #ifdef __cplusplus
 }
